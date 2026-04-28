@@ -9,8 +9,8 @@
 	let storyEditorMode = $state('rich');
 	let storyHtml = $state('<p>Start your story here...</p>');
 	let storyMarkdown = $state('Start your story here...');
-
-let storyEditorRef = $state(null);
+	let storyInitialHtml = $state('<p>Start your story here...</p>');
+	let storyEditorKey = $state(0);
 
 	let llmInstruction = $state('');
 	let llmOutput = $state('');
@@ -81,11 +81,7 @@ let storyEditorRef = $state(null);
 			theme = savedTheme;
 		}
 		applyTheme();
-		
-			// Initialize rich text editor with content
-			if (storyEditorRef && storyEditorMode === 'rich') {
-				storyEditorRef.innerHTML = storyHtml;
-			}
+		storyInitialHtml = storyHtml;
 	});
 
 	function applyTheme() {
@@ -124,13 +120,10 @@ let storyEditorRef = $state(null);
 			storyMarkdown = htmlToMarkdown(storyHtml);
 		} else {
 			storyHtml = markdownToHtml(storyMarkdown);
+			storyInitialHtml = storyHtml;
+			storyEditorKey += 1;
 		}
 		storyEditorMode = nextMode;
-
-		// Update the editor content after mode switch
-		if (nextMode === 'rich' && storyEditorRef) {
-			storyEditorRef.innerHTML = storyHtml;
-		}
 	}
 
 	function syncStoryFromRichText(event) {
@@ -307,11 +300,17 @@ let storyEditorRef = $state(null);
 
 <svelte:head>
 	<title>Story Writer</title>
+	<link rel="preconnect" href="https://fonts.googleapis.com" />
+	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
+	<link
+		href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,400;8..60,500;8..60,600&display=swap"
+		rel="stylesheet"
+	/>
 </svelte:head>
 
 <div class="flex h-screen flex-col overflow-hidden bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-50">
 	<!-- Minimal Top Bar -->
-	<header class="border-b border-zinc-200 bg-white px-6 py-3 dark:border-zinc-800 dark:bg-zinc-950">
+	<header class="border-b border-zinc-200/80 bg-white/90 px-6 py-3 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/85">
 		<div class="flex items-center justify-between gap-4">
 			<div class="flex items-center gap-4">
 				<h1 class="text-lg font-medium">Story Writer</h1>
@@ -527,7 +526,7 @@ let storyEditorRef = $state(null);
 		{/if}
 
 		<!-- Story Editor Area -->
-		<main class="flex-1 overflow-y-auto">
+		<main class="editor-shell flex-1 overflow-y-auto">
 			<div class="mx-auto max-w-3xl px-8 py-12">
 				<!-- Inline Outline -->
 				{#if showInlineOutline && visibleOutlineItems.length > 0}
@@ -563,17 +562,19 @@ let storyEditorRef = $state(null);
 
 				<!-- Main Story Editor -->
 				{#if storyEditorMode === 'rich'}
-					<div
-						contenteditable="true"
-						class="prose dark:prose-invert min-h-[600px] max-w-none text-base leading-relaxed outline-none"
-						oninput={syncStoryFromRichText}
-											bind:this={storyEditorRef}
-					>
-					</div>
+					{#key storyEditorKey}
+						<div
+							contenteditable="true"
+							class="story-reading prose prose-zinc dark:prose-invert min-h-[600px] max-w-none text-[1.08rem] leading-8 outline-none"
+							oninput={syncStoryFromRichText}
+						>
+							{@html storyInitialHtml}
+						</div>
+					{/key}
 				{:else}
 					<textarea
 						bind:value={storyMarkdown}
-						class="w-full min-h-[600px] resize-none rounded-md border border-zinc-300 bg-white p-4 font-mono text-sm leading-relaxed outline-none focus:border-zinc-500 focus:ring-1 focus:ring-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:focus:border-zinc-400 dark:focus:ring-zinc-400"
+						class="story-reading w-full min-h-[600px] resize-none rounded-xl border border-zinc-200 bg-white/85 p-6 text-[1.03rem] leading-8 outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-300 dark:border-zinc-700 dark:bg-zinc-950/80 dark:focus:border-zinc-400 dark:focus:ring-zinc-700"
 						spellcheck="true"
 					></textarea>
 				{/if}
@@ -612,8 +613,8 @@ let storyEditorRef = $state(null);
 	</div>
 
 	{#if conceptFormOpen}
-		<div class="fixed inset-0 z-30 flex items-center justify-center bg-zinc-950/80 p-4">
-			<div class="w-full max-w-3xl space-y-4 rounded-xl border border-zinc-700 bg-zinc-900 p-4">
+		<div class="fixed inset-0 z-30 flex items-center justify-center bg-zinc-950/60 p-4 backdrop-blur-sm">
+			<div class="w-full max-w-3xl space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900">
 				<div class="flex items-center justify-between gap-2">
 					<h2 class="text-lg font-semibold">
 						{editingConceptId ? 'Edit Concept' : 'New Concept'}
@@ -621,7 +622,7 @@ let storyEditorRef = $state(null);
 					<button
 						type="button"
 						onclick={() => (conceptFormOpen = false)}
-						class="rounded border border-zinc-700 px-3 py-1 text-sm hover:bg-zinc-800"
+						class="rounded border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
 					>
 						Close
 					</button>
@@ -629,18 +630,18 @@ let storyEditorRef = $state(null);
 
 				<div class="grid gap-3 md:grid-cols-2">
 					<label class="space-y-1">
-						<span class="text-xs uppercase tracking-wide text-zinc-400">Name</span>
+						<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Name</span>
 						<input
 							type="text"
 							bind:value={conceptName}
-							class="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm"
+							class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
 						/>
 					</label>
 					<label class="space-y-1">
-						<span class="text-xs uppercase tracking-wide text-zinc-400">Type</span>
+						<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Type</span>
 						<select
 							bind:value={conceptType}
-							class="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm"
+							class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
 						>
 							{#each conceptTypes as type (type)}
 								<option value={type}>{type}</option>
@@ -650,18 +651,18 @@ let storyEditorRef = $state(null);
 				</div>
 
 				<label class="block space-y-1">
-					<span class="text-xs uppercase tracking-wide text-zinc-400">Tags (comma separated)</span>
+					<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Tags (comma separated)</span>
 					<input
 						type="text"
 						bind:value={conceptTags}
-						class="w-full rounded-lg border border-zinc-700 bg-zinc-950 px-3 py-2 text-sm"
+						class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
 					/>
 				</label>
 
 				<div class="space-y-2">
 					<div class="flex items-center justify-between">
-						<span class="text-xs uppercase tracking-wide text-zinc-400">Description</span>
-						<div class="flex items-center gap-1 rounded-lg border border-zinc-700 p-1">
+						<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Description</span>
+						<div class="flex items-center gap-1 rounded-lg border border-zinc-300 p-1 dark:border-zinc-700">
 							<button
 								type="button"
 								onclick={() => toggleConceptFormMode('rich')}
@@ -682,7 +683,7 @@ let storyEditorRef = $state(null);
 					{#if conceptFormMode === 'rich'}
 						<div
 							contenteditable="true"
-							class="min-h-32 rounded-lg border border-zinc-700 bg-zinc-950 p-3 text-sm outline-none focus:border-cyan-600"
+							class="min-h-32 rounded-lg border border-zinc-300 bg-white p-3 text-sm outline-none focus:border-cyan-600 dark:border-zinc-700 dark:bg-zinc-950"
 							oninput={(event) => (conceptDescriptionHtml = event.currentTarget.innerHTML)}
 						>
 							{@html conceptDescriptionHtml}
@@ -690,14 +691,14 @@ let storyEditorRef = $state(null);
 					{:else}
 						<textarea
 							bind:value={conceptDescriptionMarkdown}
-							class="min-h-32 w-full rounded-lg border border-zinc-700 bg-zinc-950 p-3 font-mono text-sm"
+							class="min-h-32 w-full rounded-lg border border-zinc-300 bg-white p-3 font-mono text-sm dark:border-zinc-700 dark:bg-zinc-950"
 						></textarea>
 					{/if}
 				</div>
 
 				<div class="space-y-2">
-					<span class="text-xs uppercase tracking-wide text-zinc-400">Cross-reference Concepts</span>
-					<div class="grid max-h-40 gap-2 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-2">
+					<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Cross-reference Concepts</span>
+					<div class="grid max-h-40 gap-2 overflow-auto rounded-lg border border-zinc-300 bg-zinc-50 p-2 dark:border-zinc-800 dark:bg-zinc-950">
 						{#if concepts.length === 0}
 							<p class="text-sm text-zinc-500">No concepts available yet.</p>
 						{:else}
@@ -719,7 +720,7 @@ let storyEditorRef = $state(null);
 					<button
 						type="button"
 						onclick={() => (conceptFormOpen = false)}
-						class="rounded-lg border border-zinc-700 px-3 py-2 text-sm hover:bg-zinc-800"
+						class="rounded-lg border border-zinc-300 px-3 py-2 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
 					>
 						Cancel
 					</button>
@@ -737,9 +738,36 @@ let storyEditorRef = $state(null);
 </div>
 
 <style>
+	:global(:root) {
+		--font-ui: 'Manrope', 'Avenir Next', 'Segoe UI', sans-serif;
+		--font-reading: 'Source Serif 4', 'Iowan Old Style', 'Palatino Linotype', serif;
+	}
+
 	:global(html) {
 		background: #ffffff;
 		color-scheme: light;
+	}
+
+	:global(body) {
+		font-family: var(--font-ui);
+		background: radial-gradient(110% 80% at 50% -10%, #f3f4f6 0%, #ffffff 56%);
+		text-rendering: optimizeLegibility;
+		-webkit-font-smoothing: antialiased;
+		-moz-osx-font-smoothing: grayscale;
+	}
+
+	:global(html.dark body) {
+		background: radial-gradient(120% 90% at 50% -20%, #18181b 0%, #09090b 58%);
+	}
+
+	.editor-shell {
+		scrollbar-gutter: stable both-edges;
+	}
+
+	.story-reading {
+		font-family: var(--font-reading);
+		font-weight: 400;
+		letter-spacing: 0.004em;
 	}
 
 	:global(html.dark) {
@@ -749,16 +777,18 @@ let storyEditorRef = $state(null);
 
 	.prose :global(h1) {
 		margin-top: 1.5rem;
-		margin-bottom: 0.75rem;
+		margin-bottom: 0.9rem;
 		font-size: 1.875rem;
 		font-weight: 700;
+		line-height: 1.25;
 	}
 
 	.prose :global(h2) {
 		margin-top: 1.25rem;
-		margin-bottom: 0.5rem;
+		margin-bottom: 0.65rem;
 		font-size: 1.5rem;
 		font-weight: 600;
+		line-height: 1.3;
 	}
 
 	.prose :global(h3) {
@@ -769,7 +799,7 @@ let storyEditorRef = $state(null);
 	}
 
 	.prose :global(p) {
-		margin: 0 0 1rem;
+		margin: 0 0 1.1rem;
 	}
 
 	.prose :global(ul),
