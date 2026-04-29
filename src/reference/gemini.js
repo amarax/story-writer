@@ -966,16 +966,16 @@ export default function StoryWriterApp() {
 
         {/* Unified 2D Scroll Container */}
         <div className="flex-1 relative overflow-auto snap-x snap-mandatory scrollbar-none" ref={editorContainerRef} style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
-          <div className={`mx-auto min-h-full pb-64 pt-8 md:pt-12 px-0 md:px-12 lg:px-24 transition-all duration-300 ${showOutlines ? 'w-[185vw] md:w-full max-w-5xl' : 'w-full max-w-5xl'}`}>
+          <div className={`mx-auto flex flex-col min-h-full pb-64 pt-8 md:pt-12 px-0 md:px-12 lg:px-24 transition-all duration-300 ${showOutlines ? 'w-[185vw] md:w-full max-w-5xl' : 'w-full max-w-5xl'}`}>
             
             <style>{`.scrollbar-none::-webkit-scrollbar { display: none; }`}</style>
             
             {/* Grid Container explicitly forcing minimal full height mapping */}
-            <div className={`grid w-full min-h-full relative ${showOutlines ? 'grid-cols-[85vw_100vw] md:grid-cols-[minmax(250px,1fr)_2fr]' : 'grid-cols-[100vw] md:grid-cols-1'}`}>
+            <div className={`flex-1 grid w-full relative content-start ${showOutlines ? 'grid-cols-[85vw_100vw] md:grid-cols-[minmax(250px,1fr)_2fr]' : 'grid-cols-[100vw] md:grid-cols-1'}`}>
                 
-                {/* Vertical Line on Desktop - Maps to exact row bounds extending infinitely */}
+                {/* Vertical Line on Desktop - Absolute positioned to perfectly divide the minmax(250px, 1fr) and 2fr columns */}
                 {showOutlines && (
-                   <div className="col-start-1 row-start-1 border-r border-neutral-200 hidden md:block mt-2 z-0 pointer-events-none" style={{ gridRow: '1 / -1' }}></div>
+                   <div className="absolute top-0 bottom-0 w-px bg-neutral-200 hidden md:block z-0 pointer-events-none" style={{ left: 'max(250px, 33.333333%)' }}></div>
                 )}
 
                 {activePath.map((block, index) => {
