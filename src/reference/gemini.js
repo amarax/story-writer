@@ -3,7 +3,7 @@ import {
   GripVertical, Plus, GitBranch, Download, Upload, 
   BookOpen, Type, Trash2, Wand2, Settings, ChevronRight, 
   ChevronLeft, Columns, Layers, Loader2, PanelRightClose, PanelRightOpen,
-  Edit2, List
+  Edit2, List, Maximize, Sparkles, X
 } from 'lucide-react';
 
 // --- Utility Functions ---
@@ -32,6 +32,7 @@ const DEFAULT_STATE = {
   },
   conceptsText: '',
   concepts: {},
+  conceptVersions: [],
   guides: { overall: '', chapter: '' }
 };
 
@@ -98,6 +99,31 @@ const parseConceptsText = (text) => {
   return newConcepts;
 };
 
+// --- Contextual Relevance Helper ---
+const getRelevantConceptsPrompt = (textToSearch, conceptsDict) => {
+  if (!textToSearch || !conceptsDict) return "";
+  const relevantConcepts = new Set();
+  
+  Object.values(conceptsDict).forEach(c => {
+    const phrases = [c.name, ...(c.aliases || [])].filter(p => p && p.trim().length > 2);
+    for (const phrase of phrases) {
+      const escapeRegExp = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`\\b${escapeRegExp(phrase)}\\b`, 'i');
+      if (regex.test(textToSearch)) {
+        relevantConcepts.add(c);
+        break; // Found a match for this concept, no need to check other aliases
+      }
+    }
+  });
+
+  const contentStr = Array.from(relevantConcepts)
+    .filter(c => c.name && c.description)
+    .map(c => `- ${c.name}${c.category ? ` (${c.category})` : ''}: ${c.description}`)
+    .join('\n');
+    
+  return contentStr ? `\n\nRelevant Concept Database Reference:\n${contentStr}` : "";
+};
+
 // --- API & AI Helper ---
 const apiKey = ""; // Injected by execution environment
 
@@ -158,6 +184,7 @@ export default function StoryWriterApp() {
   const [activeTab, setActiveTab] = useState('concepts'); 
   const [focusedBlock, setFocusedBlock] = useState({ id: null, field: null }); 
   const [generatingState, setGeneratingState] = useState({ ids: [], type: null }); 
+  const [isReviewingConcepts, setIsReviewingConcepts] = useState(false);
   const [showOutlines, setShowOutlines] = useState(true);
   const [isPanelOpen, setIsPanelOpen] = useState(true);
   const [selectedConceptId, setSelectedConceptId] = useState(null);
@@ -169,6 +196,10 @@ export default function StoryWriterApp() {
   const [hiddenConceptsText, setHiddenConceptsText] = useState('');
   const [visibleConceptsText, setVisibleConceptsText] = useState('');
   const isUserTypingConcept = useRef(false);
+
+  // Concept Versioning State
+  const [viewingConceptVersion, setViewingConceptVersion] = useState(null);
+  const [recentReviewChanges, setRecentReviewChanges] = useState(null);
 
   const editorContainerRef = useRef(null);
   const conceptsTextareaRef = useRef(null);
@@ -196,6 +227,7 @@ export default function StoryWriterApp() {
             }).join('\n\n');
             parsed.concepts = parseConceptsText(parsed.conceptsText);
         }
+        if (!parsed.conceptVersions) parsed.conceptVersions = [];
         setProjectData(parsed);
       } catch (e) {
         console.error("Failed to parse saved project", e);
@@ -213,16 +245,20 @@ export default function StoryWriterApp() {
     }
   }, []);
 
-  // Filter Engine Effect
+  // Filter Engine Effect (Respects Version History)
   useEffect(() => {
     if (isUserTypingConcept.current) return;
 
+    const baseText = viewingConceptVersion 
+        ? projectData.conceptVersions?.find(v => v.id === viewingConceptVersion)?.text || ''
+        : projectData.conceptsText || '';
+
     const lowerFilter = conceptFilter.toLowerCase();
     if (!lowerFilter) {
-       setVisibleConceptsText(projectData.conceptsText || '');
+       setVisibleConceptsText(baseText);
        setHiddenConceptsText('');
     } else {
-       const blocks = (projectData.conceptsText || '').split(/(?=^#\s+)/m).filter(b => b.trim());
+       const blocks = baseText.split(/(?=^#\s+)/m).filter(b => b.trim());
        const visible = [];
        const hidden = [];
        blocks.forEach(b => {
@@ -235,7 +271,7 @@ export default function StoryWriterApp() {
        setVisibleConceptsText(visible.join('\n\n'));
        setHiddenConceptsText(hidden.join('\n\n'));
     }
-  }, [conceptFilter, projectData.conceptsText]);
+  }, [conceptFilter, projectData.conceptsText, viewingConceptVersion, projectData.conceptVersions]);
 
   // Sync Concepts textarea height
   useEffect(() => {
@@ -246,6 +282,8 @@ export default function StoryWriterApp() {
   }, [visibleConceptsText, activeTab, isPanelOpen]);
 
   const handleConceptsChange = (e) => {
+    if (viewingConceptVersion) return; // Prevent edits in read-only mode
+
     isUserTypingConcept.current = true;
     const newVisibleText = e.target.value;
     setVisibleConceptsText(newVisibleText);
@@ -524,6 +562,7 @@ export default function StoryWriterApp() {
   };
 
   const handleAddConcept = () => {
+    if (viewingConceptVersion) return;
     if (conceptFilter) setConceptFilter('');
     const newTemplate = "\n\n# New Concept\n";
     const newText = (projectData.conceptsText || '').trimEnd() + newTemplate;
@@ -543,6 +582,101 @@ export default function StoryWriterApp() {
     }, 100);
   };
 
+  const handleReviewConcepts = async () => {
+    setIsReviewingConcepts(true);
+    const fullStory = activePath.map(b => b.storyText).filter(Boolean).join('\n\n');
+    const currentConceptsStr = projectData.conceptsText;
+
+    const prompt = `Review the current Concept Database against the provided Story Text.
+Your task is to update the Concept Database by:
+1. Fixing any errors in descriptions based on the story.
+2. Removing concepts that are NEVER mentioned or implied in the story.
+3. Adding missing concepts (key characters, locations, items) that appear in the story but aren't in the database.
+4. Adding missing aliases (nicknames, alternate names used in the text) to existing concepts.
+Do not change concepts unnecessarily if they are accurate.
+
+Story Text:
+${fullStory || "(Story is currently empty)"}
+
+Current Concept Database:
+${currentConceptsStr || "(Database is currently empty)"}`;
+
+    const schema = {
+        type: "OBJECT",
+        properties: {
+            reviewedConcepts: {
+                type: "ARRAY",
+                items: {
+                    type: "OBJECT",
+                    properties: {
+                        name: { type: "STRING" },
+                        description: { type: "STRING" },
+                        category: { type: "STRING" },
+                        aliases: { type: "ARRAY", items: { type: "STRING" } }
+                    },
+                    required: ["name", "description"]
+                }
+            }
+        },
+        required: ["reviewedConcepts"]
+    };
+
+    const response = await generateAIResponse(prompt, "You are a precise narrative consistency assistant.", schema);
+
+    if (response && response.reviewedConcepts && Array.isArray(response.reviewedConcepts)) {
+        let newConceptsText = response.reviewedConcepts.map(c => {
+            let text = `# ${c.name}\n${c.description}`;
+            if (c.category) text += ` #${c.category.replace(/\s+/g, '_')}`;
+            if (c.aliases && c.aliases.length > 0) {
+                text += ` ${c.aliases.map(a => a.includes(' ') ? `@[${a}]` : `@${a}`).join(' ')}`;
+            }
+            return text;
+        }).join('\n\n');
+
+        const newConcepts = parseConceptsText(newConceptsText);
+        const oldConcepts = projectData.concepts;
+        
+        const added = [];
+        const edited = [];
+        const deleted = [];
+
+        Object.keys(newConcepts).forEach(k => {
+            if (!oldConcepts[k]) added.push(newConcepts[k].name);
+            else {
+                const oldC = oldConcepts[k];
+                const newC = newConcepts[k];
+                const oldAliases = (oldC.aliases || []).slice().sort().join(',');
+                const newAliases = (newC.aliases || []).slice().sort().join(',');
+                if (oldC.description !== newC.description || oldC.category !== newC.category || oldAliases !== newAliases) {
+                    edited.push(newC.name);
+                }
+            }
+        });
+
+        Object.keys(oldConcepts).forEach(k => {
+            if (!newConcepts[k]) deleted.push(oldConcepts[k].name);
+        });
+
+        const versionSnapshot = {
+            id: generateId(),
+            timestamp: Date.now(),
+            text: newConceptsText,
+            changes: { added, edited, deleted }
+        };
+
+        setProjectData(prev => ({
+            ...prev,
+            conceptsText: newConceptsText,
+            concepts: newConcepts,
+            conceptVersions: [versionSnapshot, ...(prev.conceptVersions || [])]
+        }));
+        
+        setRecentReviewChanges({ added, edited, deleted });
+        setViewingConceptVersion(null); 
+        setConceptFilter('');
+    }
+    setIsReviewingConcepts(false);
+  };
 
   // --- AI Generation & Smart Targeting ---
   const handleAIGeneration = async (blockId, reqMode = 'wand', isGhost = false, count = 3) => {
@@ -550,12 +684,6 @@ export default function StoryWriterApp() {
     
     const existingConceptsStr = Object.values(projectData.concepts).map(c => c.name).join(', ');
     const existingConceptsPrompt = existingConceptsStr ? `\n\nExisting Concepts (DO NOT include these in newConcepts): ${existingConceptsStr}` : "";
-
-    const conceptsContentStr = Object.values(projectData.concepts)
-        .filter(c => c.name && c.description)
-        .map(c => `- ${c.name}${c.category ? ` (${c.category})` : ''}: ${c.description}`)
-        .join('\n');
-    const conceptsContentPrompt = conceptsContentStr ? `\n\nConcept Database Reference:\n${conceptsContentStr}` : "";
 
     const sysPrompt = [
         "You are a professional fiction writing assistant.",
@@ -588,6 +716,7 @@ export default function StoryWriterApp() {
             setGeneratingState({ ids: targetBlockIds, type: 'story' });
 
             const contextText = activePath.slice(0, blockIndex + 1).map(b => `Outline: ${b.outlineText || 'None'}\nStory: ${b.storyText || 'None'}`).join('\n\n---\n\n');
+            const conceptsContentPrompt = getRelevantConceptsPrompt(contextText, projectData.concepts);
 
             const prompt = `Based on the following story context, fill in the missing story text for the empty blocks. You must provide exactly ${blocksToFill.length} story paragraphs, corresponding sequentially to each empty block. If an outline is provided, follow it; if not, organically continue the story. Do not invent new outlines, only write the story prose.\n\nContext:\n${contextText}${conceptsContentPrompt}${existingConceptsPrompt}`;
 
@@ -644,6 +773,11 @@ export default function StoryWriterApp() {
         generationType = reqMode;
         promptContextPath = getPathTo(blockId, newBlocksDict).slice(0, -1); 
         textToRewrite = reqMode === 'rewrite-outline' ? sourceBlock.outlineText : sourceBlock.storyText;
+    } else if (reqMode === 'expand-outline') {
+        targetBlockIds = [blockId];
+        generationType = 'expand-outline';
+        promptContextPath = getPathTo(blockId, newBlocksDict).slice(0, -1);
+        textToRewrite = sourceBlock.outlineText;
     } else if (reqMode === 'regenerate-outline' || reqMode === 'regenerate-story') {
         if (!currentParentId) {
             alert("Cannot branch the root block directly. Please branch a child block instead.");
@@ -783,6 +917,9 @@ export default function StoryWriterApp() {
     setProjectData(prev => ({ ...prev, blocks: newBlocksDict }));
 
     const contextText = promptContextPath.slice(-10).map(b => `Outline: ${b.outlineText || 'None'}\nStory: ${b.storyText || 'None'}`).join('\n\n---\n\n'); 
+    const combinedSearchText = `${contextText} ${textToRewrite || ''} ${promptTargetOutline || ''}`;
+    const conceptsContentPrompt = getRelevantConceptsPrompt(combinedSearchText, projectData.concepts);
+
     let prompt = "";
     let schema = {};
 
@@ -792,6 +929,13 @@ export default function StoryWriterApp() {
             type: "OBJECT",
             properties: { outlineBeat: { type: "STRING" }, newConcepts: conceptsSchema },
             required: ["outlineBeat", "newConcepts"]
+        };
+    } else if (generationType === 'expand-outline') {
+        prompt = `Expand the following outline beat into a more detailed sequence of multiple smaller outline beats. Fill in logical details to complete the sequence. Do not write the story text, only the outlines. Let the sequence be as long as logically necessary to cover the original beat's intent.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nOutline Beat to Expand:\n${textToRewrite}`;
+        schema = {
+            type: "OBJECT",
+            properties: { outlineBeats: { type: "ARRAY", items: { type: "STRING" } }, newConcepts: conceptsSchema },
+            required: ["outlineBeats", "newConcepts"]
         };
     } else if (generationType === 'rewrite-story') {
         prompt = `Rewrite the following story paragraph to improve its prose, flow, and emotional impact, while keeping the same sequence of events. Maintain the existing tone and style.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nStory Paragraph to Rewrite:\n${textToRewrite}`;
@@ -852,6 +996,45 @@ export default function StoryWriterApp() {
         if (generationType === 'rewrite-outline') {
             const targetId = targetBlockIds[0];
             blocks[targetId] = { ...blocks[targetId], outlineText: response.outlineBeat || '' };
+        } else if (generationType === 'expand-outline') {
+            const beats = response.outlineBeats || [];
+            if (beats.length > 0) {
+                // If it's the root block, we modify in place. If it's a child, we branch.
+                if (!currentParentId) {
+                    blocks[blockId].outlineText = beats[0];
+                    const newChain = beats.slice(1).map(beat => createNewBlock(beat, ''));
+                    if (newChain.length > 0) {
+                        for (let i = 0; i < newChain.length - 1; i++) {
+                            newChain[i].childrenIds = [newChain[i+1].id];
+                            newChain[i].activeChildId = newChain[i+1].id;
+                        }
+                        newChain[newChain.length - 1].childrenIds = [...sourceBlock.childrenIds];
+                        newChain[newChain.length - 1].activeChildId = sourceBlock.activeChildId;
+                        
+                        newChain.forEach(b => blocks[b.id] = b);
+                        blocks[blockId].childrenIds = [newChain[0].id];
+                        blocks[blockId].activeChildId = newChain[0].id;
+                        targetBlockIds.splice(0, targetBlockIds.length, blockId, ...newChain.map(b => b.id));
+                    } else {
+                        targetBlockIds.splice(0, targetBlockIds.length, blockId);
+                    }
+                } else {
+                    const newChain = beats.map(beat => createNewBlock(beat, ''));
+                    for (let i = 0; i < newChain.length - 1; i++) {
+                        newChain[i].childrenIds = [newChain[i+1].id];
+                        newChain[i].activeChildId = newChain[i+1].id;
+                    }
+                    newChain[newChain.length - 1].childrenIds = [...sourceBlock.childrenIds];
+                    newChain[newChain.length - 1].activeChildId = sourceBlock.activeChildId;
+
+                    newChain.forEach(b => blocks[b.id] = b);
+
+                    const pBlock = blocks[currentParentId];
+                    blocks[currentParentId] = { ...pBlock, childrenIds: [...pBlock.childrenIds, newChain[0].id], activeChildId: newChain[0].id };
+                    
+                    targetBlockIds.splice(0, targetBlockIds.length, ...newChain.map(b => b.id));
+                }
+            }
         } else if (generationType === 'rewrite-story') {
             const targetId = targetBlockIds[0];
             blocks[targetId] = { ...blocks[targetId], storyText: response.text || '' };
@@ -877,7 +1060,7 @@ export default function StoryWriterApp() {
       });
 
       // Target Focus After Generation Completes
-      if (generationType === 'outline' || generationType === 'multiple-outlines' || generationType === 'both' || generationType === 'rewrite-outline') {
+      if (generationType === 'outline' || generationType === 'multiple-outlines' || generationType === 'both' || generationType === 'rewrite-outline' || generationType === 'expand-outline') {
           setTimeout(() => focusBlock(targetBlockIds[targetBlockIds.length - 1], 'outline', 'end'), 100);
       } else if (generationType === 'story' || generationType === 'rewrite-story') {
           setTimeout(() => focusBlock(targetBlockIds[targetBlockIds.length - 1], 'story', 'end'), 100);
@@ -915,6 +1098,7 @@ export default function StoryWriterApp() {
               }).join('\n\n');
               parsed.concepts = parseConceptsText(parsed.conceptsText);
           }
+          if (!parsed.conceptVersions) parsed.conceptVersions = [];
           setProjectData(parsed);
         } else {
           alert("Invalid project file.");
@@ -928,7 +1112,8 @@ export default function StoryWriterApp() {
 
   const lastBlock = activePath[activePath.length - 1];
   const isLastBlockEmpty = lastBlock && !lastBlock.outlineText && !lastBlock.storyText && lastBlock.childrenIds.length === 0;
-  const isStoryEmpty = activePath.length === 1 && !activePath[0].outlineText && !activePath[0].storyText;
+  const isOutlineEmptyGlobal = activePath.every(b => !b.outlineText?.trim());
+  const isStoryEmptyGlobal = activePath.every(b => !b.storyText?.trim());
 
   return (
     <div className="fixed inset-0 flex bg-neutral-50 text-neutral-900 font-sans overflow-hidden">
@@ -996,7 +1181,8 @@ export default function StoryWriterApp() {
                       concepts={projectData.concepts}
                       showOutlines={showOutlines}
                       isPanelOpen={isPanelOpen}
-                      isStoryEmpty={isStoryEmpty}
+                      isOutlineEmptyGlobal={isOutlineEmptyGlobal}
+                      isStoryEmptyGlobal={isStoryEmptyGlobal}
                       focusedField={focusedBlock.id === block.id ? focusedBlock.field : null}
                       generatingState={generatingState}
                       dragState={dragState}
@@ -1042,26 +1228,75 @@ export default function StoryWriterApp() {
           {activeTab === 'concepts' && (
             <div className="flex-1 flex flex-col relative min-h-0 bg-white group/editor">
               
-              {/* Filter Bar */}
-              <div className="p-3 border-b border-neutral-100 shrink-0 bg-white sticky top-0 z-40">
-                <div className="relative">
+              {/* Filter Bar & Action Menu */}
+              <div className="flex gap-2 p-3 border-b border-neutral-100 shrink-0 bg-white sticky top-0 z-40 items-center">
+                <select 
+                   className="text-sm bg-neutral-50 border border-neutral-200 rounded-md p-1.5 focus:outline-none focus:ring-1 focus:ring-blue-400 max-w-[125px] truncate cursor-pointer text-neutral-700 font-medium"
+                   value={viewingConceptVersion || 'latest'}
+                   onChange={e => setViewingConceptVersion(e.target.value === 'latest' ? null : e.target.value)}
+                >
+                   <option value="latest">Latest Draft</option>
+                   {(projectData.conceptVersions || []).map((v, i) => (
+                       <option key={v.id} value={v.id}>Review {projectData.conceptVersions.length - i}</option>
+                   ))}
+                </select>
+                <div className="relative flex-1">
                   <input 
                     type="text"
-                    placeholder="Filter concepts (e.g. #character)"
+                    placeholder="Filter (e.g. #character)"
                     value={conceptFilter}
                     onChange={(e) => setConceptFilter(e.target.value)}
-                    className="w-full pl-8 pr-8 py-1.5 bg-neutral-50 border border-neutral-200 rounded-md text-[13px] outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400 transition-all"
+                    className="w-full pl-7 pr-7 py-1.5 bg-neutral-50 border border-neutral-200 rounded-md text-[13px] outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400 transition-all"
                   />
-                  <div className="absolute left-2.5 top-2.5 text-neutral-400">
+                  <div className="absolute left-2 top-2 text-neutral-400">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
                   </div>
                   {conceptFilter && (
-                     <button onClick={() => setConceptFilter('')} className="absolute right-2.5 top-2.5 text-neutral-400 hover:text-neutral-700 transition-colors">
+                     <button onClick={() => setConceptFilter('')} className="absolute right-2 top-2 text-neutral-400 hover:text-neutral-700 transition-colors">
                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
                      </button>
                   )}
                 </div>
+                <button
+                    onClick={handleReviewConcepts}
+                    disabled={isReviewingConcepts || !!viewingConceptVersion}
+                    className="flex items-center justify-center p-1.5 bg-blue-50 text-blue-600 rounded-md hover:bg-blue-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                    title="Review & Sync Concepts with Story Text"
+                >
+                    {isReviewingConcepts ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
+                </button>
               </div>
+
+              {/* Version History / Review Results Banner */}
+              {viewingConceptVersion && (
+                <div className="bg-neutral-100 text-neutral-700 p-3 text-sm flex flex-col gap-1 border-b border-neutral-200 shrink-0">
+                   <div className="font-semibold mb-1 text-neutral-900">Viewing Past Review (Read-Only)</div>
+                   {(() => {
+                      const v = projectData.conceptVersions.find(v => v.id === viewingConceptVersion);
+                      if (!v || !v.changes) return null;
+                      return (
+                        <div className="text-[13px] space-y-0.5">
+                           {v.changes.added.length > 0 && <div><span className="font-medium text-green-700">Added:</span> {v.changes.added.join(', ')}</div>}
+                           {v.changes.edited.length > 0 && <div><span className="font-medium text-amber-700">Edited:</span> {v.changes.edited.join(', ')}</div>}
+                           {v.changes.deleted.length > 0 && <div><span className="font-medium text-red-700">Deleted:</span> {v.changes.deleted.join(', ')}</div>}
+                           {v.changes.added.length === 0 && v.changes.edited.length === 0 && v.changes.deleted.length === 0 && <div className="text-neutral-500 italic">No changes were necessary during this sync.</div>}
+                        </div>
+                      )
+                   })()}
+                </div>
+              )}
+              {!viewingConceptVersion && recentReviewChanges && (
+                <div className="bg-blue-50 text-blue-900 p-3 text-sm flex flex-col gap-1 border-b border-blue-100 relative shrink-0">
+                   <button onClick={() => setRecentReviewChanges(null)} className="absolute top-2 right-2 p-1 text-blue-400 hover:text-blue-700 rounded-full transition-colors"><X size={14}/></button>
+                   <div className="font-semibold mb-1 pr-6">Review Complete</div>
+                   <div className="text-[13px] space-y-0.5">
+                      {recentReviewChanges.added.length > 0 && <div><span className="font-medium text-green-700">Added:</span> {recentReviewChanges.added.join(', ')}</div>}
+                      {recentReviewChanges.edited.length > 0 && <div><span className="font-medium text-amber-700">Edited:</span> {recentReviewChanges.edited.join(', ')}</div>}
+                      {recentReviewChanges.deleted.length > 0 && <div><span className="font-medium text-red-700">Deleted:</span> {recentReviewChanges.deleted.join(', ')}</div>}
+                      {recentReviewChanges.added.length === 0 && recentReviewChanges.edited.length === 0 && recentReviewChanges.deleted.length === 0 && <div className="text-blue-600 italic">No changes were necessary.</div>}
+                   </div>
+                </div>
+              )}
 
               {/* Concepts Text Editor Container */}
               <div className="flex-1 relative overflow-y-auto">
@@ -1076,17 +1311,22 @@ export default function StoryWriterApp() {
                        ref={conceptsTextareaRef}
                        value={visibleConceptsText}
                        onChange={handleConceptsChange}
-                       className="w-full resize-none overflow-hidden border-none outline-none focus:ring-0 leading-relaxed font-sans text-[16px] md:text-[15px] p-4 pb-32 bg-transparent text-transparent caret-black selection:bg-blue-200/50 touch-manipulation z-10 relative"
+                       readOnly={!!viewingConceptVersion}
+                       className={`w-full resize-none overflow-hidden border-none outline-none focus:ring-0 leading-relaxed font-sans text-[16px] md:text-[15px] p-4 pb-32 relative z-10 touch-manipulation
+                         ${viewingConceptVersion ? 'bg-neutral-50/50 text-transparent caret-transparent selection:bg-neutral-200 cursor-not-allowed' : 'bg-transparent text-transparent caret-black selection:bg-blue-200/50'}
+                       `}
                        spellCheck={false}
                        placeholder="Write naturally...&#10;&#10;# Concept Name&#10;Description of the concept here.&#10;&#10;Tags with #tag and aliases with @alias or @[multi word]."
                     />
                     
                     {/* Floating Add Button for convenience */}
-                    <div className="absolute right-4 bottom-4 opacity-0 group-hover/editor:opacity-100 transition-opacity z-20">
-                       <button onClick={handleAddConcept} className="p-3 bg-blue-600 text-white rounded-full shadow-lg hover:bg-blue-700 active:scale-95 transition-all">
-                         <Plus size={20} />
-                       </button>
-                    </div>
+                    {!viewingConceptVersion && (
+                       <div className="absolute right-4 bottom-4 opacity-0 group-hover/editor:opacity-100 transition-opacity z-20">
+                          <button onClick={handleAddConcept} className="p-3 bg-blue-600 text-white rounded-full shadow-lg hover:bg-blue-700 active:scale-95 transition-all">
+                            <Plus size={20} />
+                          </button>
+                       </div>
+                    )}
                 </div>
               </div>
             </div>
@@ -1272,7 +1512,7 @@ const TabButton = ({ active, onClick, icon, label }) => (
 // Grid Row Component managing synchronization natively
 const BlockRow = ({ 
   block, index, isFirst, activePathLength, siblings, currentSiblingIndex, parentBlockId, concepts, showOutlines, 
-  isPanelOpen, isStoryEmpty, focusedField, generatingState, dragState, setDragState, 
+  isPanelOpen, isOutlineEmptyGlobal, isStoryEmptyGlobal, focusedField, generatingState, dragState, setDragState, 
   onFocus, onTab, onNavigate, onChangeOutline, onChangeStory, 
   onSplit, onMerge, onBranch, onSwitchBranch, onAIRequest, onConceptClick
 }) => {
@@ -1289,7 +1529,7 @@ const BlockRow = ({
   const isGeneratingThis = generatingState.ids.includes(block.id);
   const genType = generatingState.type;
   
-  const isGeneratingOutline = isGeneratingThis && (genType === 'both' || genType === 'multiple-outlines' || genType === 'outline' || genType === 'rewrite-outline');
+  const isGeneratingOutline = isGeneratingThis && (genType === 'both' || genType === 'multiple-outlines' || genType === 'outline' || genType === 'rewrite-outline' || genType === 'expand-outline');
   const isGeneratingStory = isGeneratingThis && (genType === 'both' || genType === 'story' || genType === 'rewrite-story');
 
   const isSelected = dragState.active && index >= Math.min(dragState.startIdx, dragState.currentIdx) && index <= Math.max(dragState.startIdx, dragState.currentIdx);
@@ -1394,6 +1634,7 @@ const BlockRow = ({
             onMouseDown={(e) => e.stopPropagation()}
           >
             {hasOutline && <button onClick={() => onAIRequest(block.id, 'rewrite-outline')} className="p-1 text-neutral-400 hover:text-blue-600 rounded" title="Rewrite Outline in-place"><Edit2 size={14}/></button>}
+            {hasOutline && <button onClick={() => onAIRequest(block.id, 'expand-outline')} className="p-1 text-neutral-400 hover:text-green-600 rounded" title="Expand into sequence"><Maximize size={14}/></button>}
             {hasOutline && <button onClick={() => onAIRequest(block.id, 'regenerate-outline')} className="p-1 text-neutral-400 hover:text-amber-600 rounded" title="Regenerate Outline (Creates branch)"><GitBranch size={14}/></button>}
             {!hasOutline && (
               <div className="flex items-center" title="Generate Outlines (Scroll to change count)" ref={genCountRef}>
@@ -1434,7 +1675,7 @@ const BlockRow = ({
              
              {/* Visual Layer - Contains Concepts. Completely ignores normal pointer events so Textarea receives focus */}
              <div className={`absolute top-0 left-0 w-full h-full z-20 pointer-events-none whitespace-pre-wrap break-words font-sans text-[16px] md:text-sm leading-relaxed p-0 m-0 ${isOutlineSelected ? 'text-blue-900/50' : ''}`}>
-               {block.outlineText ? renderHighlightedText(block.outlineText, concepts, onConceptClick) : <span className={`text-neutral-300 italic transition-opacity ${focusedField === 'outline' ? 'opacity-50' : 'opacity-0 group-hover/outline:opacity-100'}`}>Add outline...</span>}
+               {block.outlineText ? renderHighlightedText(block.outlineText, concepts, onConceptClick) : <span className={`text-neutral-300 italic transition-opacity ${isOutlineEmptyGlobal && isFirst ? 'opacity-100' : (focusedField === 'outline' ? 'opacity-50' : 'opacity-0 group-hover/outline:opacity-100')}`}>Add outline...</span>}
              </div>
              
              {/* Interactive Textarea Layer - Positioned directly underneath with invisible text and visible caret */}
@@ -1531,7 +1772,7 @@ const BlockRow = ({
               }
             }}
             disabled={isGeneratingStory}
-            placeholder={isStoryEmpty ? "Write your story..." : ""}
+            placeholder={isStoryEmptyGlobal && isFirst ? "Write your story..." : ""}
             className={`w-full h-full resize-none overflow-hidden border-none outline-none focus:ring-0 placeholder-neutral-300 leading-relaxed font-serif text-[17px] md:text-lg p-0 m-0 touch-manipulation
               ${isStorySelected ? 'bg-blue-100 rounded text-blue-900 caret-transparent selection:bg-transparent' : 'bg-transparent text-neutral-900'}
             `}
