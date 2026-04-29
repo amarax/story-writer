@@ -551,6 +551,18 @@ export default function StoryWriterApp() {
     const existingConceptsStr = Object.values(projectData.concepts).map(c => c.name).join(', ');
     const existingConceptsPrompt = existingConceptsStr ? `\n\nExisting Concepts (DO NOT include these in newConcepts): ${existingConceptsStr}` : "";
 
+    const conceptsContentStr = Object.values(projectData.concepts)
+        .filter(c => c.name && c.description)
+        .map(c => `- ${c.name}${c.category ? ` (${c.category})` : ''}: ${c.description}`)
+        .join('\n');
+    const conceptsContentPrompt = conceptsContentStr ? `\n\nConcept Database Reference:\n${conceptsContentStr}` : "";
+
+    const sysPrompt = [
+        "You are a professional fiction writing assistant.",
+        projectData.guides.overall ? `Overall Guide / Tone:\n${projectData.guides.overall}` : "",
+        projectData.guides.chapter ? `Chapter Guide:\n${projectData.guides.chapter}` : ""
+    ].filter(Boolean).join("\n\n");
+
     let newBlocksDict = { ...projectData.blocks };
     const sourceBlock = newBlocksDict[blockId];
     const sourceParent = findParent(blockId, newBlocksDict);
@@ -577,7 +589,7 @@ export default function StoryWriterApp() {
 
             const contextText = activePath.slice(0, blockIndex + 1).map(b => `Outline: ${b.outlineText || 'None'}\nStory: ${b.storyText || 'None'}`).join('\n\n---\n\n');
 
-            const prompt = `Based on the following story context, fill in the missing story text for the empty blocks. You must provide exactly ${blocksToFill.length} story paragraphs, corresponding sequentially to each empty block. If an outline is provided, follow it; if not, organically continue the story. Do not invent new outlines, only write the story prose.\n\nContext:\n${contextText}${existingConceptsPrompt}`;
+            const prompt = `Based on the following story context, fill in the missing story text for the empty blocks. You must provide exactly ${blocksToFill.length} story paragraphs, corresponding sequentially to each empty block. If an outline is provided, follow it; if not, organically continue the story. Do not invent new outlines, only write the story prose.\n\nContext:\n${contextText}${conceptsContentPrompt}${existingConceptsPrompt}`;
 
             const schema = {
                 type: "OBJECT",
@@ -588,7 +600,7 @@ export default function StoryWriterApp() {
                 required: ["storyBeats", "newConcepts"]
             };
 
-            const response = await generateAIResponse(prompt, "You are a professional fiction writing assistant.", schema);
+            const response = await generateAIResponse(prompt, sysPrompt, schema);
 
             if (response && response.storyBeats) {
                 if (conceptFilter) setConceptFilter('');
@@ -775,42 +787,42 @@ export default function StoryWriterApp() {
     let schema = {};
 
     if (generationType === 'rewrite-outline') {
-        prompt = `Rewrite the following outline beat to be more detailed and engaging, while maintaining the exact same core events and preserving any existing character/location names.${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nOutline Beat to Rewrite:\n${textToRewrite}`;
+        prompt = `Rewrite the following outline beat to be more detailed and engaging, while maintaining the exact same core events and preserving any existing character/location names.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nOutline Beat to Rewrite:\n${textToRewrite}`;
         schema = {
             type: "OBJECT",
             properties: { outlineBeat: { type: "STRING" }, newConcepts: conceptsSchema },
             required: ["outlineBeat", "newConcepts"]
         };
     } else if (generationType === 'rewrite-story') {
-        prompt = `Rewrite the following story paragraph to improve its prose, flow, and emotional impact, while keeping the same sequence of events. Maintain the existing tone and style.${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nStory Paragraph to Rewrite:\n${textToRewrite}`;
+        prompt = `Rewrite the following story paragraph to improve its prose, flow, and emotional impact, while keeping the same sequence of events. Maintain the existing tone and style.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nStory Paragraph to Rewrite:\n${textToRewrite}`;
         schema = {
             type: "OBJECT",
             properties: { text: { type: "STRING" }, newConcepts: conceptsSchema },
             required: ["text", "newConcepts"]
         };
     } else if (generationType === 'story') {
-        prompt = `Based on the following story context, write the story text for the provided target outline beat. Do not invent a new outline beat, just flesh out the target beat. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nTarget Outline Beat:\n${promptTargetOutline}`;
+        prompt = `Based on the following story context, write the story text for the provided target outline beat. Do not invent a new outline beat, just flesh out the target beat. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nTarget Outline Beat:\n${promptTargetOutline}`;
         schema = {
             type: "OBJECT",
             properties: { text: { type: "STRING" }, newConcepts: conceptsSchema },
             required: ["text", "newConcepts"]
         };
     } else if (generationType === 'both') {
-         prompt = `Based on the following story context, write the next block. Include a short outlineBeat that summarizes the event, and the actual story text. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}`;
+         prompt = `Based on the following story context, write the next block. Include a short outlineBeat that summarizes the event, and the actual story text. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}`;
          schema = {
             type: "OBJECT",
             properties: { outlineBeat: { type: "STRING" }, text: { type: "STRING" }, newConcepts: conceptsSchema },
             required: ["outlineBeat", "text", "newConcepts"]
         };
     } else if (generationType === 'outline') {
-         prompt = `Based on the following story context, write the next outline beat. Do not write the story text, only the outline. If you invent any new characters, locations, or important items, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}`;
+         prompt = `Based on the following story context, write the next outline beat. Do not write the story text, only the outline. If you invent any new characters, locations, or important items, list them in the newConcepts array.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}`;
          schema = {
             type: "OBJECT",
             properties: { outlineBeat: { type: "STRING" }, newConcepts: conceptsSchema },
             required: ["outlineBeat", "newConcepts"]
         };
     } else if (generationType === 'multiple-outlines') {
-        prompt = `Based on the following story context, generate the next ${count} outline beats. Do not write the story text, only the outlines. If you invent any new characters/locations, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}`;
+        prompt = `Based on the following story context, generate the next ${count} outline beats. Do not write the story text, only the outlines. If you invent any new characters/locations, list them in the newConcepts array.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}`;
         schema = {
             type: "OBJECT",
             properties: { outlineBeats: { type: "ARRAY", items: { type: "STRING" } }, newConcepts: conceptsSchema },
@@ -818,7 +830,7 @@ export default function StoryWriterApp() {
         };
     }
     
-    const response = await generateAIResponse(prompt, "You are a professional fiction writing assistant.", schema);
+    const response = await generateAIResponse(prompt, sysPrompt, schema);
     
     if (response) {
       setProjectData(prev => {
