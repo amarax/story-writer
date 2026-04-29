@@ -30,6 +30,7 @@ const DEFAULT_STATE = {
       activeChildId: null,
     }
   },
+  conceptsText: '',
   concepts: {},
   guides: { overall: '', chapter: '' }
 };
@@ -51,6 +52,50 @@ const getPathTo = (targetId, currentBlocks) => {
      currentId = parent ? parent.id : null;
    }
    return path;
+};
+
+// --- Single Editor Concepts Parser ---
+const parseConceptsText = (text) => {
+  if (!text) return {};
+  const blocks = text.split(/(?=^#\s+)/m).filter(b => b.trim());
+  const newConcepts = {};
+  
+  blocks.forEach(block => {
+    const lines = block.split('\n');
+    const headerMatch = lines[0].match(/^#\s+(.+)$/);
+    if (!headerMatch) return;
+    
+    let nameLine = headerMatch[1].trim();
+    
+    // Extract Tags
+    const tags = [];
+    const tagMatches = block.match(/#[a-zA-Z0-9_-]+/gm); 
+    if (tagMatches) {
+       tagMatches.forEach(m => tags.push(m.substring(1).trim()));
+    }
+    const category = tags.length > 0 ? tags[0] : '';
+    
+    // Extract Aliases
+    const aliases = [];
+    const aliasMatches1 = block.match(/@\[([^\]]+)\]/g);
+    if (aliasMatches1) aliasMatches1.forEach(m => aliases.push(m.substring(2, m.length - 1).trim()));
+    
+    const aliasMatches2 = block.match(/@([a-zA-Z0-9_-]+)/g);
+    if (aliasMatches2) aliasMatches2.forEach(m => aliases.push(m.substring(1).trim()));
+
+    // Clean name 
+    let name = nameLine;
+    tags.forEach(t => name = name.replace(`#${t}`, ''));
+    aliases.forEach(a => {
+       name = name.replace(`@[${a}]`, '');
+       name = name.replace(`@${a}`, '');
+    });
+    name = name.trim();
+    const id = name.toLowerCase();
+
+    newConcepts[id] = { id, name, aliases: [...new Set(aliases)], category, description: block.trim() };
+  });
+  return newConcepts;
 };
 
 // --- API & AI Helper ---
@@ -119,7 +164,14 @@ export default function StoryWriterApp() {
   
   const [dragState, setDragState] = useState({ active: false, startIdx: null, currentIdx: null, field: null });
 
+  // Concepts Filter & State Mapping
+  const [conceptFilter, setConceptFilter] = useState('');
+  const [hiddenConceptsText, setHiddenConceptsText] = useState('');
+  const [visibleConceptsText, setVisibleConceptsText] = useState('');
+  const isUserTypingConcept = useRef(false);
+
   const editorContainerRef = useRef(null);
+  const conceptsTextareaRef = useRef(null);
 
   useEffect(() => {
     const saved = localStorage.getItem('storyWriterProject');
@@ -133,6 +185,17 @@ export default function StoryWriterApp() {
             });
             parsed.version = 2;
         }
+        if (typeof parsed.conceptsText !== 'string') {
+            parsed.conceptsText = Object.values(parsed.concepts || {}).map(c => {
+               let text = `# ${c.name}\n${c.description || ''}`;
+               if (c.category) text += ` #${c.category.replace(/\s+/g, '_')}`;
+               if (c.aliases && c.aliases.length > 0) {
+                   text += ` ${c.aliases.map(a => a.includes(' ') ? `@[${a}]` : `@${a}`).join(' ')}`;
+               }
+               return text.trim();
+            }).join('\n\n');
+            parsed.concepts = parseConceptsText(parsed.conceptsText);
+        }
         setProjectData(parsed);
       } catch (e) {
         console.error("Failed to parse saved project", e);
@@ -144,12 +207,67 @@ export default function StoryWriterApp() {
     localStorage.setItem('storyWriterProject', JSON.stringify(projectData));
   }, [projectData]);
 
-  // Adjust panel visibility based on mobile screen size on init
   useEffect(() => {
     if (window.innerWidth < 768) {
       setIsPanelOpen(false);
     }
   }, []);
+
+  // Filter Engine Effect
+  useEffect(() => {
+    // If the change came from the user actively typing, don't interrupt them by hiding blocks prematurely
+    if (isUserTypingConcept.current) return;
+
+    const lowerFilter = conceptFilter.toLowerCase();
+    if (!lowerFilter) {
+       setVisibleConceptsText(projectData.conceptsText || '');
+       setHiddenConceptsText('');
+    } else {
+       const blocks = (projectData.conceptsText || '').split(/(?=^#\s+)/m).filter(b => b.trim());
+       const visible = [];
+       const hidden = [];
+       blocks.forEach(b => {
+          if (b.toLowerCase().includes(lowerFilter)) {
+             visible.push(b.trimEnd());
+          } else {
+             hidden.push(b.trimEnd());
+          }
+       });
+       setVisibleConceptsText(visible.join('\n\n'));
+       setHiddenConceptsText(hidden.join('\n\n'));
+    }
+  }, [conceptFilter, projectData.conceptsText]);
+
+  // Sync Concepts textarea height
+  useEffect(() => {
+    if (conceptsTextareaRef.current && activeTab === 'concepts') {
+      conceptsTextareaRef.current.style.height = '0px';
+      conceptsTextareaRef.current.style.height = `${Math.max(conceptsTextareaRef.current.scrollHeight, 300)}px`;
+    }
+  }, [visibleConceptsText, activeTab, isPanelOpen]);
+
+  const handleConceptsChange = (e) => {
+    isUserTypingConcept.current = true;
+    const newVisibleText = e.target.value;
+    setVisibleConceptsText(newVisibleText);
+    
+    if (conceptFilter) {
+       // Merge visible changes back into the hidden global document behind the scenes
+       const newGlobal = newVisibleText + (hiddenConceptsText ? '\n\n' + hiddenConceptsText : '');
+       setProjectData(prev => ({
+          ...prev,
+          conceptsText: newGlobal,
+          concepts: parseConceptsText(newGlobal)
+       }));
+    } else {
+       setProjectData(prev => ({
+          ...prev,
+          conceptsText: newVisibleText,
+          concepts: parseConceptsText(newVisibleText)
+       }));
+    }
+    setTimeout(() => { isUserTypingConcept.current = false; }, 0);
+  };
 
   const getActivePath = useCallback(() => {
     const path = [];
@@ -381,11 +499,16 @@ export default function StoryWriterApp() {
     const jumpToConcept = () => {
       setActiveTab('concepts');
       setSelectedConceptId(conceptId);
+      
+      // Clear filter to ensure the target is visible
+      if (conceptFilter) setConceptFilter('');
+
       setTimeout(() => {
         const el = document.getElementById(`concept-${conceptId}`);
-        if (el) {
-          el.focus();
-          el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (el && conceptsTextareaRef.current) {
+          const container = conceptsTextareaRef.current.parentElement.parentElement;
+          container.scrollTo({ top: el.offsetTop - 50, behavior: 'smooth' });
+          conceptsTextareaRef.current.focus();
         }
       }, 100);
     };
@@ -398,81 +521,34 @@ export default function StoryWriterApp() {
     }
   };
 
-  const handleAddConcept = (index = -1) => {
-    const newId = generateId();
-    const newConcept = { id: newId, name: '', category: '', description: '', aliases: [] };
-    
-    setProjectData(prev => {
-      const conceptEntries = Object.entries(prev.concepts);
-      if (index !== -1 && index < conceptEntries.length) {
-        conceptEntries.splice(index + 1, 0, [newId, newConcept]);
-      } else {
-        conceptEntries.push([newId, newConcept]);
-      }
-      return { ...prev, concepts: Object.fromEntries(conceptEntries) };
-    });
-
+  const handleAddConcept = () => {
+    if (conceptFilter) setConceptFilter('');
+    const newTemplate = "\n\n# New Concept\n";
+    const newText = (projectData.conceptsText || '').trimEnd() + newTemplate;
+    setProjectData(prev => ({
+       ...prev,
+       conceptsText: newText,
+       concepts: parseConceptsText(newText)
+    }));
     setActiveTab('concepts');
-    setSelectedConceptId(newId);
     setTimeout(() => {
-      const el = document.getElementById(`concept-${newId}`);
-      if (el) {
-        el.focus();
-        el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+       if (conceptsTextareaRef.current) {
+         conceptsTextareaRef.current.focus();
+         const len = conceptsTextareaRef.current.value.length;
+         conceptsTextareaRef.current.setSelectionRange(len, len);
+         conceptsTextareaRef.current.parentElement.parentElement.scrollTo({ top: conceptsTextareaRef.current.scrollHeight, behavior: 'smooth' });
+       }
     }, 100);
   };
 
-  const handleUpdateConcept = (updatedConcept) => {
-    setProjectData(prev => ({
-      ...prev,
-      concepts: { ...prev.concepts, [updatedConcept.id]: updatedConcept }
-    }));
-  };
-
-  const handleDeleteConceptBlock = (conceptId, index) => {
-    setProjectData(prev => {
-      const conceptEntries = Object.entries(prev.concepts);
-      if (conceptEntries.length <= 1) {
-         return { ...prev, concepts: { [conceptId]: { id: conceptId, name: '', category: '', description: '', aliases: [] } } };
-      }
-      
-      const newConcepts = { ...prev.concepts };
-      delete newConcepts[conceptId];
-      return { ...prev, concepts: newConcepts };
-    });
-
-    const conceptEntries = Object.entries(projectData.concepts);
-    if (conceptEntries.length > 1) {
-      const prevIndex = Math.max(0, index - 1);
-      const prevId = conceptEntries.filter(([id]) => id !== conceptId)[prevIndex][0];
-      setSelectedConceptId(prevId);
-      setTimeout(() => {
-        const el = document.getElementById(`concept-${prevId}`);
-        if (el) {
-           el.focus();
-           el.setSelectionRange(el.value.length, el.value.length);
-        }
-      }, 50);
-    }
-  };
-
-  const handleNavigateConcept = (targetIndex) => {
-    const conceptEntries = Object.entries(projectData.concepts);
-    if (targetIndex >= 0 && targetIndex < conceptEntries.length) {
-      const targetId = conceptEntries[targetIndex][0];
-      setSelectedConceptId(targetId);
-      setTimeout(() => {
-        const el = document.getElementById(`concept-${targetId}`);
-        if (el) el.focus();
-      }, 10);
-    }
-  };
 
   // --- AI Generation & Smart Targeting ---
   const handleAIGeneration = async (blockId, reqMode = 'wand', isGhost = false) => {
     if (generatingState.ids.length > 0) return; 
     
+    const existingConceptsStr = Object.values(projectData.concepts).map(c => c.name).join(', ');
+    const existingConceptsPrompt = existingConceptsStr ? `\n\nExisting Concepts (DO NOT include these in newConcepts): ${existingConceptsStr}` : "";
+
     let newBlocksDict = { ...projectData.blocks };
     const sourceBlock = newBlocksDict[blockId];
     const sourceParent = findParent(blockId, newBlocksDict);
@@ -498,7 +574,7 @@ export default function StoryWriterApp() {
 
             const contextText = activePath.slice(0, blockIndex + 1).map(b => `Outline: ${b.outlineText || 'None'}\nStory: ${b.storyText || 'None'}`).join('\n\n---\n\n');
 
-            const prompt = `Based on the following story context, fill in the missing story text for the empty blocks. You must provide exactly ${blocksToFill.length} story paragraphs, corresponding sequentially to each empty block. If an outline is provided, follow it; if not, organically continue the story. Do not invent new outlines, only write the story prose.\n\nContext:\n${contextText}`;
+            const prompt = `Based on the following story context, fill in the missing story text for the empty blocks. You must provide exactly ${blocksToFill.length} story paragraphs, corresponding sequentially to each empty block. If an outline is provided, follow it; if not, organically continue the story. Do not invent new outlines, only write the story prose.\n\nContext:\n${contextText}${existingConceptsPrompt}`;
 
             const schema = {
                 type: "OBJECT",
@@ -512,14 +588,21 @@ export default function StoryWriterApp() {
             const response = await generateAIResponse(prompt, "You are a professional fiction writing assistant.", schema);
 
             if (response && response.storyBeats) {
+                if (conceptFilter) setConceptFilter('');
+                
                 setProjectData(prev => {
                     const blocks = { ...prev.blocks };
-                    let finalConcepts = { ...prev.concepts };
-
+                    
+                    let newConceptsText = prev.conceptsText || '';
                     if (response.newConcepts && response.newConcepts.length > 0) {
+                         const existingNames = new Set(Object.values(prev.concepts).flatMap(c => [c.name.toLowerCase(), ...(c.aliases || []).map(a => a.toLowerCase())]));
+
                          response.newConcepts.forEach(concept => {
-                           const cid = generateId();
-                           finalConcepts[cid] = { id: cid, ...concept };
+                           if (concept.name && !existingNames.has(concept.name.toLowerCase())) {
+                               newConceptsText += `\n\n# ${concept.name}\n${concept.description}`;
+                               if (concept.category) newConceptsText += ` #${concept.category.replace(/\s+/g, '_')}`;
+                               existingNames.add(concept.name.toLowerCase());
+                           }
                          });
                     }
 
@@ -529,7 +612,7 @@ export default function StoryWriterApp() {
                         }
                     });
 
-                    return { ...prev, blocks, concepts: finalConcepts };
+                    return { ...prev, blocks, conceptsText: newConceptsText.trimStart(), concepts: parseConceptsText(newConceptsText) };
                 });
             }
             setGeneratingState({ ids: [], type: null });
@@ -671,28 +754,28 @@ export default function StoryWriterApp() {
     let schema = {};
 
     if (generationType === 'story') {
-        prompt = `Based on the following story context, write the story text for the provided target outline beat. Do not invent a new outline beat, just flesh out the target beat. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.\n\nContext:\n${contextText}\n\nTarget Outline Beat:\n${promptTargetOutline}`;
+        prompt = `Based on the following story context, write the story text for the provided target outline beat. Do not invent a new outline beat, just flesh out the target beat. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nTarget Outline Beat:\n${promptTargetOutline}`;
         schema = {
             type: "OBJECT",
             properties: { text: { type: "STRING" }, newConcepts: conceptsSchema },
             required: ["text", "newConcepts"]
         };
     } else if (generationType === 'both') {
-         prompt = `Based on the following story context, write the next block. Include a short outlineBeat that summarizes the event, and the actual story text. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.\n\nContext:\n${contextText}`;
+         prompt = `Based on the following story context, write the next block. Include a short outlineBeat that summarizes the event, and the actual story text. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}`;
          schema = {
             type: "OBJECT",
             properties: { outlineBeat: { type: "STRING" }, text: { type: "STRING" }, newConcepts: conceptsSchema },
             required: ["outlineBeat", "text", "newConcepts"]
         };
     } else if (generationType === 'outline') {
-         prompt = `Based on the following story context, write the next outline beat. Do not write the story text, only the outline. If you invent any new characters, locations, or important items, list them in the newConcepts array.\n\nContext:\n${contextText}`;
+         prompt = `Based on the following story context, write the next outline beat. Do not write the story text, only the outline. If you invent any new characters, locations, or important items, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}`;
          schema = {
             type: "OBJECT",
             properties: { outlineBeat: { type: "STRING" }, newConcepts: conceptsSchema },
             required: ["outlineBeat", "newConcepts"]
         };
     } else if (generationType === 'multiple-outlines') {
-        prompt = `Based on the following story context, generate the next 3 outline beats. Do not write the story text, only the outlines. If you invent any new characters/locations, list them in the newConcepts array.\n\nContext:\n${contextText}`;
+        prompt = `Based on the following story context, generate the next 3 outline beats. Do not write the story text, only the outlines. If you invent any new characters/locations, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}`;
         schema = {
             type: "OBJECT",
             properties: { outlineBeats: { type: "ARRAY", items: { type: "STRING" } }, newConcepts: conceptsSchema },
@@ -705,12 +788,17 @@ export default function StoryWriterApp() {
     if (response) {
       setProjectData(prev => {
         const blocks = { ...prev.blocks };
-        let finalConcepts = { ...prev.concepts };
         
+        let newConceptsText = prev.conceptsText || '';
         if (response.newConcepts && response.newConcepts.length > 0) {
+            const existingNames = new Set(Object.values(prev.concepts).flatMap(c => [c.name.toLowerCase(), ...(c.aliases || []).map(a => a.toLowerCase())]));
+
             response.newConcepts.forEach(concept => {
-              const cid = generateId();
-              finalConcepts[cid] = { id: cid, ...concept };
+              if (concept.name && !existingNames.has(concept.name.toLowerCase())) {
+                  newConceptsText += `\n\n# ${concept.name}\n${concept.description}`;
+                  if (concept.category) newConceptsText += ` #${concept.category.replace(/\s+/g, '_')}`;
+                  existingNames.add(concept.name.toLowerCase());
+              }
             });
         }
 
@@ -730,7 +818,9 @@ export default function StoryWriterApp() {
             });
         }
         
-        return { ...prev, blocks, concepts: finalConcepts };
+        if (conceptFilter) setConceptFilter('');
+
+        return { ...prev, blocks, conceptsText: newConceptsText.trimStart(), concepts: parseConceptsText(newConceptsText) };
       });
 
       // Target Focus After Generation Completes
@@ -761,6 +851,17 @@ export default function StoryWriterApp() {
       try {
         const parsed = JSON.parse(event.target.result);
         if (parsed && parsed.blocks && parsed.rootId) {
+          if (typeof parsed.conceptsText !== 'string') {
+              parsed.conceptsText = Object.values(parsed.concepts || {}).map(c => {
+                 let text = `# ${c.name}\n${c.description || ''}`;
+                 if (c.category) text += ` #${c.category.replace(/\s+/g, '_')}`;
+                 if (c.aliases && c.aliases.length > 0) {
+                     text += ` ${c.aliases.map(a => a.includes(' ') ? `@[${a}]` : `@${a}`).join(' ')}`;
+                 }
+                 return text.trim();
+              }).join('\n\n');
+              parsed.concepts = parseConceptsText(parsed.conceptsText);
+          }
           setProjectData(parsed);
         } else {
           alert("Invalid project file.");
@@ -810,9 +911,8 @@ export default function StoryWriterApp() {
           </div>
         </header>
 
-        {/* Unified 2D Scroll Container - Resolves "Scrolling inside scrolling" */}
+        {/* Unified 2D Scroll Container */}
         <div className="flex-1 relative overflow-auto snap-x snap-mandatory scrollbar-none" ref={editorContainerRef} style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
-          {/* On Mobile: Explodes width to 185vw to allow native horizontal scroll without nesting */}
           <div className={`mx-auto min-h-full pb-64 pt-8 md:pt-12 px-0 md:px-12 lg:px-24 transition-all duration-300 ${showOutlines ? 'w-[185vw] md:w-full max-w-5xl' : 'w-full max-w-5xl'}`}>
             
             <style>{`.scrollbar-none::-webkit-scrollbar { display: none; }`}</style>
@@ -879,65 +979,86 @@ export default function StoryWriterApp() {
       {isPanelOpen && (
         <div className="w-80 bg-neutral-50 border-l border-neutral-200 flex flex-col shrink-0 absolute md:relative right-0 top-14 md:top-0 bottom-0 z-30 shadow-xl md:shadow-none transition-transform">
           
-          <div className="flex border-b border-neutral-200 bg-neutral-100">
+          <div className="flex border-b border-neutral-200 bg-neutral-100 shrink-0">
             <TabButton active={activeTab === 'concepts'} onClick={() => setActiveTab('concepts')} icon={<BookOpen size={16}/>} label="Concepts" />
             <TabButton active={activeTab === 'guides'} onClick={() => setActiveTab('guides')} icon={<Settings size={16}/>} label="Guides" />
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4">
-            {activeTab === 'concepts' && (
-              <div className="space-y-4 pb-8" onClick={(e) => {
-                 if (e.target === e.currentTarget && Object.keys(projectData.concepts).length === 0) handleAddConcept();
-              }}>
-                <p className="text-xs text-neutral-400 italic mb-2 select-none">
-                  <strong>Tip:</strong> Write concepts naturally. Use <code>Name: Description</code>. Auto-tag with <code>#tag</code> and aliases with <code>@alias</code>.
-                </p>
-                
-                {Object.keys(projectData.concepts).length === 0 && (
-                  <p className="text-sm text-neutral-500 italic mt-4 cursor-text" onClick={() => handleAddConcept()}>
-                    Start typing here or use the AI to generate concepts automatically!
-                  </p>
-                )}
-
-                {Object.values(projectData.concepts).map((concept, index) => (
-                  <ConceptBlock 
-                    key={concept.id}
-                    concept={concept}
-                    index={index}
-                    isSelected={selectedConceptId === concept.id}
-                    onClick={() => setSelectedConceptId(concept.id)}
-                    onUpdate={handleUpdateConcept}
-                    onDelete={handleDeleteConceptBlock}
-                    onEnter={handleAddConcept}
-                    onNavigate={handleNavigateConcept}
+          {activeTab === 'concepts' && (
+            <div className="flex-1 flex flex-col relative min-h-0 bg-white group/editor">
+              
+              {/* Filter Bar */}
+              <div className="p-3 border-b border-neutral-100 shrink-0 bg-white sticky top-0 z-40">
+                <div className="relative">
+                  <input 
+                    type="text"
+                    placeholder="Filter concepts (e.g. #character)"
+                    value={conceptFilter}
+                    onChange={(e) => setConceptFilter(e.target.value)}
+                    className="w-full pl-8 pr-8 py-1.5 bg-neutral-50 border border-neutral-200 rounded-md text-[13px] outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400 transition-all"
                   />
-                ))}
-              </div>
-            )}
-
-            {activeTab === 'guides' && (
-              <div className="space-y-6">
-                <div>
-                  <h3 className="text-sm font-semibold text-neutral-500 uppercase tracking-wider mb-2">Overall Guide</h3>
-                  <textarea 
-                    className="w-full text-[16px] md:text-sm p-3 border border-neutral-200 rounded-md bg-white min-h-[120px] focus:ring-1 focus:ring-blue-500 outline-none"
-                    placeholder="Define the core tone, style, and world rules here..."
-                    value={projectData.guides.overall}
-                    onChange={(e) => setProjectData(prev => ({...prev, guides: {...prev.guides, overall: e.target.value}}))}
-                  />
-                </div>
-                <div>
-                  <h3 className="text-sm font-semibold text-neutral-500 uppercase tracking-wider mb-2">Chapter Guide</h3>
-                  <textarea 
-                    className="w-full text-[16px] md:text-sm p-3 border border-neutral-200 rounded-md bg-white min-h-[120px] focus:ring-1 focus:ring-blue-500 outline-none"
-                    placeholder="Specific goals or pacing for the current section..."
-                    value={projectData.guides.chapter}
-                    onChange={(e) => setProjectData(prev => ({...prev, guides: {...prev.guides, chapter: e.target.value}}))}
-                  />
+                  <div className="absolute left-2.5 top-2.5 text-neutral-400">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+                  </div>
+                  {conceptFilter && (
+                     <button onClick={() => setConceptFilter('')} className="absolute right-2.5 top-2.5 text-neutral-400 hover:text-neutral-700 transition-colors">
+                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+                     </button>
+                  )}
                 </div>
               </div>
-            )}
-          </div>
+
+              {/* Concepts Text Editor Container */}
+              <div className="flex-1 relative overflow-y-auto">
+                <div className="relative w-full min-h-full">
+                    {/* Single Box Syntax Highlight Overlay */}
+                    <div className="absolute top-0 left-0 w-full h-full pointer-events-none whitespace-pre-wrap break-words font-sans text-[16px] md:text-[15px] leading-relaxed p-4 pb-32">
+                       {renderConceptsHighlight(visibleConceptsText, projectData.concepts, handleConceptClick)}
+                    </div>
+                    
+                    {/* Single Box Interactive Textarea */}
+                    <textarea
+                       ref={conceptsTextareaRef}
+                       value={visibleConceptsText}
+                       onChange={handleConceptsChange}
+                       className="w-full resize-none overflow-hidden border-none outline-none focus:ring-0 leading-relaxed font-sans text-[16px] md:text-[15px] p-4 pb-32 bg-transparent text-transparent caret-black selection:bg-blue-200/50 touch-manipulation z-10 relative"
+                       spellCheck={false}
+                       placeholder="Write naturally...&#10;&#10;# Concept Name&#10;Description of the concept here.&#10;&#10;Tags with #tag and aliases with @alias or @[multi word]."
+                    />
+                    
+                    {/* Floating Add Button for convenience */}
+                    <div className="absolute right-4 bottom-4 opacity-0 group-hover/editor:opacity-100 transition-opacity z-20">
+                       <button onClick={handleAddConcept} className="p-3 bg-blue-600 text-white rounded-full shadow-lg hover:bg-blue-700 active:scale-95 transition-all">
+                         <Plus size={20} />
+                       </button>
+                    </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {activeTab === 'guides' && (
+            <div className="flex-1 overflow-y-auto p-4 space-y-6 bg-neutral-50">
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-500 uppercase tracking-wider mb-2">Overall Guide</h3>
+                <textarea 
+                  className="w-full text-[16px] md:text-sm p-3 border border-neutral-200 rounded-md bg-white min-h-[120px] focus:ring-1 focus:ring-blue-500 outline-none"
+                  placeholder="Define the core tone, style, and world rules here..."
+                  value={projectData.guides.overall}
+                  onChange={(e) => setProjectData(prev => ({...prev, guides: {...prev.guides, overall: e.target.value}}))}
+                />
+              </div>
+              <div>
+                <h3 className="text-sm font-semibold text-neutral-500 uppercase tracking-wider mb-2">Chapter Guide</h3>
+                <textarea 
+                  className="w-full text-[16px] md:text-sm p-3 border border-neutral-200 rounded-md bg-white min-h-[120px] focus:ring-1 focus:ring-blue-500 outline-none"
+                  placeholder="Specific goals or pacing for the current section..."
+                  value={projectData.guides.chapter}
+                  onChange={(e) => setProjectData(prev => ({...prev, guides: {...prev.guides, chapter: e.target.value}}))}
+                />
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -946,6 +1067,7 @@ export default function StoryWriterApp() {
 
 // --- Sub-Components ---
 
+// Outline Highlighter: Only creates blue font (no underline or bold)
 const renderHighlightedText = (text, concepts, onConceptClick) => {
   if (!text) return null;
   if (!concepts) return text;
@@ -994,105 +1116,93 @@ const renderHighlightedText = (text, concepts, onConceptClick) => {
   });
 };
 
-// Formatting & Parsing logic for the Seamless Concept Block
-const formatConceptText = (concept) => {
-  if (!concept.name && !concept.description && !concept.category && (!concept.aliases || concept.aliases.length === 0)) return '';
-  let text = '';
-  if (concept.name) text += `${concept.name}: `;
-  if (concept.description) text += concept.description;
-  if (concept.category) text += ` #${concept.category.replace(/\s+/g, '_')}`;
-  if (concept.aliases && concept.aliases.length > 0) {
-    text += ` ${concept.aliases.map(a => '@' + a.replace(/\s+/g, '_')).join(' ')}`;
-  }
-  return text.trim();
-};
-
-const parseConceptText = (text, existingId) => {
-  let category = '';
-  let aliases = [];
-  let description = text;
-
-  const categoryMatch = description.match(/#([\w-]+)/);
-  if (categoryMatch) {
-    category = categoryMatch[1].replace(/_/g, ' ');
-    description = description.replace(categoryMatch[0], '');
-  }
-
-  const aliasMatches = description.match(/@([\w-]+)/g);
-  if (aliasMatches) {
-    aliases = aliasMatches.map(a => a.substring(1).replace(/_/g, ' '));
-    aliasMatches.forEach(match => {
-      description = description.replace(match, '');
-    });
-  }
-
-  let name = '';
-  const colonIndex = description.indexOf(':');
-  if (colonIndex !== -1) {
-    name = description.substring(0, colonIndex).trim();
-    description = description.substring(colonIndex + 1).trim();
-  } else {
-    const words = description.trim().split(/\s+/);
-    name = words.slice(0, 3).join(' '); 
-    description = description.trim(); 
-  }
-
-  return { id: existingId, name: name.trim(), category: category.trim(), aliases, description: description.trim() };
-};
-
-const ConceptBlock = ({ concept, isSelected, onClick, onUpdate, onDelete, onEnter, onBackspace, index, onNavigate }) => {
-  const textareaRef = useRef(null);
-  const [localText, setLocalText] = useState(formatConceptText(concept));
-
-  useEffect(() => {
-    if (textareaRef.current) {
-      textareaRef.current.style.height = '0px';
-      textareaRef.current.style.height = `${textareaRef.current.scrollHeight}px`;
+// Advanced Single-Box Syntax Highlighter
+const renderConceptsHighlight = (text, conceptsDict, onConceptClick) => {
+  if (!text) return null;
+  
+  // Collect all searchable phrases to link cross-references
+  const searchPhrases = [];
+  Object.values(conceptsDict).forEach(c => {
+    if (c.name && c.name.trim().length > 2) searchPhrases.push({ text: c.name.trim(), id: c.id });
+    if (c.aliases) {
+      c.aliases.forEach(alias => {
+        if (alias && alias.trim().length > 2) searchPhrases.push({ text: alias.trim(), id: c.id });
+      });
     }
-  }, [localText]);
+  });
+  searchPhrases.sort((a, b) => b.text.length - a.text.length);
 
-  useEffect(() => {
-    if (document.activeElement !== textareaRef.current) {
-       setLocalText(formatConceptText(concept));
-    }
-  }, [concept]);
+  const escapeRegExp = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const refPattern = searchPhrases.length > 0 ? `|(\\b(?:${searchPhrases.map(p => escapeRegExp(p.text)).join('|')})\\b)` : '';
 
-  const handleChange = (e) => {
-    setLocalText(e.target.value);
-    onUpdate(parseConceptText(e.target.value, concept.id));
-  };
-
-  const handleKeyDown = (e) => {
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      onEnter(index);
-    } else if (e.key === 'Backspace' && localText === '') {
-      e.preventDefault();
-      onDelete(concept.id, index);
-    } else if (e.key === 'ArrowUp' && e.target.selectionStart === 0) {
-      e.preventDefault();
-      onNavigate(index - 1);
-    } else if (e.key === 'ArrowDown' && e.target.selectionEnd === localText.length) {
-      e.preventDefault();
-      onNavigate(index + 1);
-    }
-  };
-
-  return (
-    <textarea
-      id={`concept-${concept.id}`}
-      ref={textareaRef}
-      value={localText}
-      onChange={handleChange}
-      onKeyDown={handleKeyDown}
-      onClick={onClick}
-      placeholder="Name: Description #category @alias"
-      className={`w-full resize-none overflow-hidden border-none outline-none focus:ring-0 leading-relaxed font-serif text-[16px] md:text-[15px] p-0 m-0 bg-transparent transition-colors duration-200 touch-manipulation ${isSelected ? 'text-neutral-900' : 'text-neutral-500 hover:text-neutral-800'}`}
-      rows={1}
-    />
+  // Order of operations: Headings > Bracket Aliases > Word Aliases > Tags > Cross-refs
+  const combinedRegex = new RegExp(
+    `(^#\\s+.*?$)|(@\\[.*?\\])|(@[a-zA-Z0-9_-]+)|(#[a-zA-Z0-9_-]+)${refPattern}`,
+    'gmi'
   );
-};
 
+  // Split leaves undefined for unmatched groups, filter them out to keep sequence intact
+  const parts = text.split(combinedRegex).filter(p => p !== undefined && p !== '');
+
+  return parts.map((part, i) => {
+    // 1. Concept Name Heading
+    if (/^#\s+/.test(part)) {
+      const match = part.match(/^(#\s+)(.*)$/);
+      const conceptId = match[2].trim().toLowerCase();
+      return (
+        <span key={i} id={`concept-${conceptId}`}>
+          <span className="text-neutral-400 opacity-50">{match[1]}</span>
+          <span className="text-blue-600">{match[2]}</span>
+        </span>
+      );
+    }
+    // 2. Bracketed Alias @[multi word]
+    if (part.startsWith('@[')) {
+      return (
+        <span key={i} className="text-blue-600">
+          <span className="opacity-50">@[</span>
+          {part.slice(2, -1)}
+          <span className="opacity-50">]</span>
+        </span>
+      );
+    }
+    // 3. Single Word Alias @alias
+    if (part.startsWith('@')) {
+      return (
+        <span key={i} className="text-blue-600">
+          <span className="opacity-50">@</span>
+          {part.slice(1)}
+        </span>
+      );
+    }
+    // 4. Tag #tag (matched safely because heading ^# is consumed first)
+    if (part.startsWith('#')) {
+      return (
+        <span key={i} className="text-neutral-500">
+          <span className="opacity-50">#</span>
+          {part.slice(1)}
+        </span>
+      );
+    }
+    
+    // 5. Cross Reference checking
+    const matchedRef = searchPhrases.find(p => p.text.toLowerCase() === part.toLowerCase());
+    if (matchedRef) {
+      return (
+        <span 
+          key={i} 
+          className="text-blue-600 underline decoration-blue-300 underline-offset-2 cursor-pointer pointer-events-auto transition-colors hover:text-blue-800" 
+          onClick={(e) => { e.preventDefault(); e.stopPropagation(); onConceptClick(matchedRef.id); }}
+        >
+          {part}
+        </span>
+      );
+    }
+
+    // Default text
+    return <span key={i} className="text-neutral-900">{part}</span>;
+  });
+};
 
 const TabButton = ({ active, onClick, icon, label }) => (
   <button 
@@ -1140,12 +1250,9 @@ const BlockRow = ({
       }
     };
     
-    // Fire immediately and register window resize
     handleResizeHeights();
     window.addEventListener('resize', handleResizeHeights);
     return () => window.removeEventListener('resize', handleResizeHeights);
-    
-    // Dependencies trigger recalculation if the layout/contents change
   }, [block.outlineText, block.storyText, showOutlines, isPanelOpen]);
 
   const handleKeyDown = (e, field) => {
@@ -1210,7 +1317,7 @@ const BlockRow = ({
             ${isFocused || isMobileMenuOpen ? 'opacity-100' : 'opacity-80 md:opacity-70'}
           `}
         >
-          {/* Gutter Hitbox & Menu - Extremely isolated to prevent unintended text-hover activation */}
+          {/* Gutter Hitbox & Menu */}
           <div 
              className="absolute left-0 top-0 bottom-0 w-8 md:w-12 z-50 cursor-pointer md:cursor-default"
              onClick={(e) => { e.stopPropagation(); setIsMobileMenuOpen(!isMobileMenuOpen); }}
@@ -1305,7 +1412,6 @@ const BlockRow = ({
           ${isFocused || isMobileMenuOpen ? 'opacity-100' : 'opacity-90'}
         `}
       >
-          {/* Uses explicit 17px minimum on mobile to naturally prevent iOS double tap zoom without blocking swipe panning */}
           <textarea
             id={`block-${block.id}-story`}
             ref={storyRef}
