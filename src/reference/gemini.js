@@ -215,7 +215,6 @@ export default function StoryWriterApp() {
 
   // Filter Engine Effect
   useEffect(() => {
-    // If the change came from the user actively typing, don't interrupt them by hiding blocks prematurely
     if (isUserTypingConcept.current) return;
 
     const lowerFilter = conceptFilter.toLowerCase();
@@ -252,7 +251,6 @@ export default function StoryWriterApp() {
     setVisibleConceptsText(newVisibleText);
     
     if (conceptFilter) {
-       // Merge visible changes back into the hidden global document behind the scenes
        const newGlobal = newVisibleText + (hiddenConceptsText ? '\n\n' + hiddenConceptsText : '');
        setProjectData(prev => ({
           ...prev,
@@ -438,15 +436,20 @@ export default function StoryWriterApp() {
     });
   };
 
-  const handleBranchCreate = (parentBlockId) => {
+  const handleBranchCreate = (targetParentId) => {
+    if (!targetParentId) {
+      alert("Cannot branch the root block directly. Branch from a child block instead.");
+      return;
+    }
     setProjectData(prev => {
       const blocks = { ...prev.blocks };
-      const parentBlock = blocks[parentBlockId];
+      const parentBlock = blocks[targetParentId];
+      if (!parentBlock) return prev;
       
       const newBranchBlock = createNewBlock('', '');
       
       blocks[newBranchBlock.id] = newBranchBlock;
-      blocks[parentBlockId] = {
+      blocks[targetParentId] = {
         ...parentBlock,
         childrenIds: [...parentBlock.childrenIds, newBranchBlock.id],
         activeChildId: newBranchBlock.id
@@ -500,7 +503,6 @@ export default function StoryWriterApp() {
       setActiveTab('concepts');
       setSelectedConceptId(conceptId);
       
-      // Clear filter to ensure the target is visible
       if (conceptFilter) setConceptFilter('');
 
       setTimeout(() => {
@@ -543,7 +545,7 @@ export default function StoryWriterApp() {
 
 
   // --- AI Generation & Smart Targeting ---
-  const handleAIGeneration = async (blockId, reqMode = 'wand', isGhost = false) => {
+  const handleAIGeneration = async (blockId, reqMode = 'wand', isGhost = false, count = 3) => {
     if (generatingState.ids.length > 0) return; 
     
     const existingConceptsStr = Object.values(projectData.concepts).map(c => c.name).join(', ');
@@ -559,6 +561,7 @@ export default function StoryWriterApp() {
 
     let promptContextPath = [];
     let promptTargetOutline = "";
+    let textToRewrite = "";
 
     if (reqMode === 'fill-missing-stories' || reqMode === 'wand') {
         const blockIndex = activePath.findIndex(b => b.id === blockId);
@@ -617,7 +620,6 @@ export default function StoryWriterApp() {
             }
             setGeneratingState({ ids: [], type: null });
             
-            // Focus last filled story
             setTimeout(() => focusBlock(targetBlockIds[targetBlockIds.length - 1], 'story', 'end'), 100);
             return;
         } else if (reqMode === 'fill-missing-stories') {
@@ -625,7 +627,26 @@ export default function StoryWriterApp() {
         }
     }
 
-    if (isGhost) {
+    if (reqMode === 'rewrite-outline' || reqMode === 'rewrite-story') {
+        targetBlockIds = [blockId];
+        generationType = reqMode;
+        promptContextPath = getPathTo(blockId, newBlocksDict).slice(0, -1); 
+        textToRewrite = reqMode === 'rewrite-outline' ? sourceBlock.outlineText : sourceBlock.storyText;
+    } else if (reqMode === 'regenerate-outline' || reqMode === 'regenerate-story') {
+        if (!currentParentId) {
+            alert("Cannot branch the root block directly. Please branch a child block instead.");
+            return;
+        }
+        const newBlock = createNewBlock(reqMode === 'regenerate-story' ? sourceBlock.outlineText : '', '');
+        newBlocksDict[newBlock.id] = newBlock;
+        const pBlock = newBlocksDict[currentParentId];
+        newBlocksDict[currentParentId] = { ...pBlock, childrenIds: [...pBlock.childrenIds, newBlock.id], activeChildId: newBlock.id };
+        
+        targetBlockIds = [newBlock.id];
+        generationType = reqMode === 'regenerate-outline' ? 'outline' : 'story';
+        promptTargetOutline = reqMode === 'regenerate-story' ? sourceBlock.outlineText : "";
+        promptContextPath = getPathTo(currentParentId, newBlocksDict);
+    } else if (isGhost) {
         const newBlock = createNewBlock('', '');
         newBlock.childrenIds = [...sourceBlock.childrenIds];
         newBlock.activeChildId = sourceBlock.activeChildId;
@@ -642,7 +663,7 @@ export default function StoryWriterApp() {
 
         if (reqMode === 'multiple-outlines') {
             let currParent = newBlock.id;
-            for(let i=1; i<3; i++) {
+            for(let i=1; i < count; i++) {
                 const nextBlock = createNewBlock('', '');
                 nextBlock.childrenIds = [...newBlocksDict[currParent].childrenIds];
                 nextBlock.activeChildId = newBlocksDict[currParent].activeChildId;
@@ -734,7 +755,7 @@ export default function StoryWriterApp() {
 
             targetBlockIds = [firstTargetId];
             let currParent = firstTargetId;
-            for(let i=1; i<3; i++) {
+            for(let i=1; i < count; i++) {
                 const nextBlock = createNewBlock('', '');
                 nextBlock.childrenIds = [...newBlocksDict[currParent].childrenIds];
                 nextBlock.activeChildId = newBlocksDict[currParent].activeChildId;
@@ -753,7 +774,21 @@ export default function StoryWriterApp() {
     let prompt = "";
     let schema = {};
 
-    if (generationType === 'story') {
+    if (generationType === 'rewrite-outline') {
+        prompt = `Rewrite the following outline beat to be more detailed and engaging, while maintaining the exact same core events and preserving any existing character/location names.${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nOutline Beat to Rewrite:\n${textToRewrite}`;
+        schema = {
+            type: "OBJECT",
+            properties: { outlineBeat: { type: "STRING" }, newConcepts: conceptsSchema },
+            required: ["outlineBeat", "newConcepts"]
+        };
+    } else if (generationType === 'rewrite-story') {
+        prompt = `Rewrite the following story paragraph to improve its prose, flow, and emotional impact, while keeping the same sequence of events. Maintain the existing tone and style.${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nStory Paragraph to Rewrite:\n${textToRewrite}`;
+        schema = {
+            type: "OBJECT",
+            properties: { text: { type: "STRING" }, newConcepts: conceptsSchema },
+            required: ["text", "newConcepts"]
+        };
+    } else if (generationType === 'story') {
         prompt = `Based on the following story context, write the story text for the provided target outline beat. Do not invent a new outline beat, just flesh out the target beat. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nTarget Outline Beat:\n${promptTargetOutline}`;
         schema = {
             type: "OBJECT",
@@ -775,7 +810,7 @@ export default function StoryWriterApp() {
             required: ["outlineBeat", "newConcepts"]
         };
     } else if (generationType === 'multiple-outlines') {
-        prompt = `Based on the following story context, generate the next 3 outline beats. Do not write the story text, only the outlines. If you invent any new characters/locations, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}`;
+        prompt = `Based on the following story context, generate the next ${count} outline beats. Do not write the story text, only the outlines. If you invent any new characters/locations, list them in the newConcepts array.${existingConceptsPrompt}\n\nContext:\n${contextText}`;
         schema = {
             type: "OBJECT",
             properties: { outlineBeats: { type: "ARRAY", items: { type: "STRING" } }, newConcepts: conceptsSchema },
@@ -802,7 +837,13 @@ export default function StoryWriterApp() {
             });
         }
 
-        if (generationType === 'story') {
+        if (generationType === 'rewrite-outline') {
+            const targetId = targetBlockIds[0];
+            blocks[targetId] = { ...blocks[targetId], outlineText: response.outlineBeat || '' };
+        } else if (generationType === 'rewrite-story') {
+            const targetId = targetBlockIds[0];
+            blocks[targetId] = { ...blocks[targetId], storyText: response.text || '' };
+        } else if (generationType === 'story') {
             const targetId = targetBlockIds[0];
             blocks[targetId] = { ...blocks[targetId], storyText: response.text || '' };
         } else if (generationType === 'both') {
@@ -824,9 +865,9 @@ export default function StoryWriterApp() {
       });
 
       // Target Focus After Generation Completes
-      if (generationType === 'outline' || generationType === 'multiple-outlines' || generationType === 'both') {
+      if (generationType === 'outline' || generationType === 'multiple-outlines' || generationType === 'both' || generationType === 'rewrite-outline') {
           setTimeout(() => focusBlock(targetBlockIds[targetBlockIds.length - 1], 'outline', 'end'), 100);
-      } else if (generationType === 'story') {
+      } else if (generationType === 'story' || generationType === 'rewrite-story') {
           setTimeout(() => focusBlock(targetBlockIds[targetBlockIds.length - 1], 'story', 'end'), 100);
       }
     }
@@ -916,11 +957,13 @@ export default function StoryWriterApp() {
           <div className={`mx-auto min-h-full pb-64 pt-8 md:pt-12 px-0 md:px-12 lg:px-24 transition-all duration-300 ${showOutlines ? 'w-[185vw] md:w-full max-w-5xl' : 'w-full max-w-5xl'}`}>
             
             <style>{`.scrollbar-none::-webkit-scrollbar { display: none; }`}</style>
-            <div className={`grid w-full ${showOutlines ? 'grid-cols-[85vw_100vw] md:grid-cols-[minmax(250px,1fr)_2fr]' : 'grid-cols-[100vw] md:grid-cols-1'}`}>
+            
+            {/* Grid Container explicitly forcing minimal full height mapping */}
+            <div className={`grid w-full min-h-full relative ${showOutlines ? 'grid-cols-[85vw_100vw] md:grid-cols-[minmax(250px,1fr)_2fr]' : 'grid-cols-[100vw] md:grid-cols-1'}`}>
                 
-                {/* Vertical Line on Desktop */}
+                {/* Vertical Line on Desktop - Maps to exact row bounds extending infinitely */}
                 {showOutlines && (
-                   <div className="col-start-1 row-start-1 row-span-full border-r border-neutral-200 hidden md:block mt-2 h-full z-0 pointer-events-none"></div>
+                   <div className="col-start-1 row-start-1 border-r border-neutral-200 hidden md:block mt-2 z-0 pointer-events-none" style={{ gridRow: '1 / -1' }}></div>
                 )}
 
                 {activePath.map((block, index) => {
@@ -953,9 +996,9 @@ export default function StoryWriterApp() {
                       onChangeStory={(storyText) => updateBlock(block.id, { storyText })}
                       onSplit={(cursorPos, field) => handleBlockSplit(block.id, cursorPos, field)}
                       onMerge={(field) => handleBlockMerge(block.id, field)}
-                      onBranch={() => handleBranchCreate(block.id)}
+                      onBranch={handleBranchCreate}
                       onSwitchBranch={switchBranch}
-                      onAIRequest={(mode) => handleAIGeneration(block.id, mode)}
+                      onAIRequest={handleAIGeneration}
                       onConceptClick={handleConceptClick}
                     />
                   );
@@ -966,7 +1009,7 @@ export default function StoryWriterApp() {
                   <GhostRow 
                      lastBlockId={lastBlock.id} 
                      showOutlines={showOutlines} 
-                     onAIRequest={(mode) => handleAIGeneration(lastBlock.id, mode, true)}
+                     onAIRequest={(mode, count) => handleAIGeneration(lastBlock.id, mode, true, count)}
                      onAppend={() => appendNewBlock(lastBlock.id, 'story')}
                   />
                 )}
@@ -1100,7 +1143,7 @@ const renderHighlightedText = (text, concepts, onConceptClick) => {
       return (
         <span 
           key={i} 
-          className="font-normal text-blue-600 hover:text-blue-800 underline decoration-blue-300 underline-offset-2 cursor-pointer transition-colors pointer-events-auto"
+          className="font-normal text-blue-600 cursor-pointer transition-colors pointer-events-auto"
           onClick={(e) => {
             e.stopPropagation(); 
             e.preventDefault();
@@ -1141,7 +1184,6 @@ const renderConceptsHighlight = (text, conceptsDict, onConceptClick) => {
     'gmi'
   );
 
-  // Split leaves undefined for unmatched groups, filter them out to keep sequence intact
   const parts = text.split(combinedRegex).filter(p => p !== undefined && p !== '');
 
   return parts.map((part, i) => {
@@ -1175,7 +1217,7 @@ const renderConceptsHighlight = (text, conceptsDict, onConceptClick) => {
         </span>
       );
     }
-    // 4. Tag #tag (matched safely because heading ^# is consumed first)
+    // 4. Tag #tag
     if (part.startsWith('#')) {
       return (
         <span key={i} className="text-neutral-500">
@@ -1224,14 +1266,19 @@ const BlockRow = ({
 }) => {
   const outlineRef = useRef(null);
   const storyRef = useRef(null);
+  const genCountRef = useRef(null);
   const [isHovered, setIsHovered] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [outlineGenCount, setOutlineGenCount] = useState(3);
+
+  const hasOutline = !!block.outlineText?.trim();
+  const hasStory = !!block.storyText?.trim();
 
   const isGeneratingThis = generatingState.ids.includes(block.id);
   const genType = generatingState.type;
   
-  const isGeneratingOutline = isGeneratingThis && (genType === 'both' || genType === 'multiple-outlines' || genType === 'outline');
-  const isGeneratingStory = isGeneratingThis && (genType === 'both' || genType === 'story');
+  const isGeneratingOutline = isGeneratingThis && (genType === 'both' || genType === 'multiple-outlines' || genType === 'outline' || genType === 'rewrite-outline');
+  const isGeneratingStory = isGeneratingThis && (genType === 'both' || genType === 'story' || genType === 'rewrite-story');
 
   const isSelected = dragState.active && index >= Math.min(dragState.startIdx, dragState.currentIdx) && index <= Math.max(dragState.startIdx, dragState.currentIdx);
   const isOutlineSelected = isSelected && dragState.field === 'outline';
@@ -1255,6 +1302,18 @@ const BlockRow = ({
     return () => window.removeEventListener('resize', handleResizeHeights);
   }, [block.outlineText, block.storyText, showOutlines, isPanelOpen]);
 
+  // Block Document Scroll on Outline Count Hover
+  useEffect(() => {
+    const el = genCountRef.current;
+    if (!el) return;
+    const handleWheel = (e) => {
+      e.preventDefault();
+      setOutlineGenCount(c => Math.max(1, Math.min(10, c + (e.deltaY > 0 ? -1 : 1))));
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
+
   const handleKeyDown = (e, field) => {
     if (e.key === 'Tab') {
       e.preventDefault();
@@ -1266,9 +1325,9 @@ const BlockRow = ({
       e.preventDefault();
       if (field === 'outline') {
         const isEmpty = !block.outlineText || block.outlineText.trim() === '';
-        onAIRequest(isEmpty ? 'multiple-outlines' : 'outline-shortcut');
+        onAIRequest(block.id, isEmpty ? 'multiple-outlines' : 'outline-shortcut');
       } else {
-        onAIRequest('fill-missing-stories');
+        onAIRequest(block.id, 'fill-missing-stories');
       }
     } else if (e.key === 'Backspace') {
       const text = field === 'outline' ? block.outlineText : block.storyText;
@@ -1313,10 +1372,32 @@ const BlockRow = ({
       {/* OUTLINE COLUMN (Grid Col 1) */}
       {showOutlines && (
         <div 
-          className={`col-start-1 ${isFirst ? 'snap-start' : ''} relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 transition-opacity group/block
+          className={`col-start-1 ${isFirst ? 'snap-start' : ''} relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 transition-opacity group/outline
             ${isFocused || isMobileMenuOpen ? 'opacity-100' : 'opacity-80 md:opacity-70'}
           `}
         >
+          {/* Top-Right Outline Generation Menu */}
+          <div 
+            className={`absolute right-4 bottom-full mb-1 z-30 flex items-center gap-1 bg-white shadow-md border border-neutral-200 rounded-md p-1 transition-opacity ${isOutlineSelected ? 'opacity-0 pointer-events-none' : 'opacity-0 group-hover/outline:opacity-100'}`}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {hasOutline && <button onClick={() => onAIRequest(block.id, 'rewrite-outline')} className="p-1 text-neutral-400 hover:text-blue-600 rounded" title="Rewrite Outline in-place"><Edit2 size={14}/></button>}
+            {hasOutline && <button onClick={() => onAIRequest(block.id, 'regenerate-outline')} className="p-1 text-neutral-400 hover:text-amber-600 rounded" title="Regenerate Outline (Creates branch)"><GitBranch size={14}/></button>}
+            {!hasOutline && (
+              <div className="flex items-center" title="Generate Outlines (Scroll to change count)" ref={genCountRef}>
+                 <Layers size={14} className="text-purple-600 ml-1 mr-1"/>
+                 <input 
+                   type="number" 
+                   min="1" max="10" 
+                   value={outlineGenCount} 
+                   onChange={e => setOutlineGenCount(parseInt(e.target.value)||1)}
+                   className="w-8 text-xs text-center border border-neutral-200 rounded-sm focus:ring-1 focus:ring-purple-400 p-0 mr-1 h-5"
+                 />
+                 <button onClick={() => onAIRequest(block.id, 'multiple-outlines', false, outlineGenCount)} className="text-xs font-medium text-purple-600 hover:text-purple-800 px-1 bg-purple-50 rounded-sm h-5">Gen</button>
+              </div>
+            )}
+          </div>
+
           {/* Gutter Hitbox & Menu */}
           <div 
              className="absolute left-0 top-0 bottom-0 w-8 md:w-12 z-50 cursor-pointer md:cursor-default"
@@ -1330,14 +1411,8 @@ const BlockRow = ({
                 <button className="p-1.5 md:p-1 text-neutral-400 hover:text-blue-600 rounded transition-colors hidden md:block" title="Drag block (Visual only)">
                   <GripVertical size={16} />
                 </button>
-                <button onClick={(e) => { e.stopPropagation(); onBranch(); setIsMobileMenuOpen(false); }} className="p-1.5 md:p-1 text-neutral-400 hover:text-amber-600 rounded transition-colors" title="Branch directly from here">
+                <button onClick={(e) => { e.stopPropagation(); onBranch(parentBlockId); setIsMobileMenuOpen(false); }} className="p-1.5 md:p-1 text-neutral-400 hover:text-amber-600 rounded transition-colors" title="Branch parallel to this block">
                   <GitBranch size={16} />
-                </button>
-                <button onClick={(e) => { e.stopPropagation(); onAIRequest('wand'); setIsMobileMenuOpen(false); }} className="p-1.5 md:p-1 text-neutral-400 hover:text-purple-600 rounded transition-colors" title="Generate Text (Ctrl+Enter)">
-                  <Wand2 size={16} />
-                </button>
-                <button onClick={(e) => { e.stopPropagation(); onAIRequest('multiple-outlines'); setIsMobileMenuOpen(false); }} className="p-1.5 md:p-1 text-neutral-400 hover:text-purple-600 rounded transition-colors" title="Generate Next 3 Outlines">
-                  <Layers size={16} />
                 </button>
              </div>
           </div>
@@ -1347,7 +1422,7 @@ const BlockRow = ({
              
              {/* Visual Layer - Contains Concepts. Completely ignores normal pointer events so Textarea receives focus */}
              <div className={`absolute top-0 left-0 w-full h-full z-20 pointer-events-none whitespace-pre-wrap break-words font-sans text-[16px] md:text-sm leading-relaxed p-0 m-0 ${isOutlineSelected ? 'text-blue-900/50' : ''}`}>
-               {block.outlineText ? renderHighlightedText(block.outlineText, concepts, onConceptClick) : <span className={`text-neutral-300 italic transition-opacity ${focusedField === 'outline' ? 'opacity-50' : 'opacity-0 group-hover/block:opacity-100'}`}>Add outline...</span>}
+               {block.outlineText ? renderHighlightedText(block.outlineText, concepts, onConceptClick) : <span className={`text-neutral-300 italic transition-opacity ${focusedField === 'outline' ? 'opacity-50' : 'opacity-0 group-hover/outline:opacity-100'}`}>Add outline...</span>}
              </div>
              
              {/* Interactive Textarea Layer - Positioned directly underneath with invisible text and visible caret */}
@@ -1393,7 +1468,7 @@ const BlockRow = ({
                >
                  <ChevronLeft size={12} />
                </button>
-               <span className="font-medium tracking-wide">Branch {currentSiblingIndex + 1} of {siblings.length}</span>
+               <span className="font-medium tracking-wide">{currentSiblingIndex + 1} of {siblings.length}</span>
                <button 
                  onClick={(e) => { e.stopPropagation(); onSwitchBranch(parentBlockId, siblings[currentSiblingIndex + 1]) }}
                  disabled={currentSiblingIndex === siblings.length - 1}
@@ -1408,10 +1483,24 @@ const BlockRow = ({
 
       {/* STORY COLUMN (Grid Col 2) */}
       <div 
-        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} ${isFirst ? 'snap-start' : ''} relative px-6 md:px-6 py-4 md:py-2 transition-opacity
+        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} ${isFirst ? 'snap-start' : ''} relative px-6 md:px-6 py-4 md:py-2 transition-opacity group/story
           ${isFocused || isMobileMenuOpen ? 'opacity-100' : 'opacity-90'}
         `}
       >
+          {/* Top-Right Story Generation Menu */}
+          <div 
+            className={`absolute right-4 bottom-full mb-1 z-30 flex items-center gap-1 bg-white shadow-md border border-neutral-200 rounded-md p-1 transition-opacity ${isStorySelected ? 'opacity-0 pointer-events-none' : 'opacity-0 group-hover/story:opacity-100'}`}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {hasStory && <button onClick={() => onAIRequest(block.id, 'rewrite-story')} className="p-1 text-neutral-400 hover:text-blue-600 rounded" title="Rewrite Story in-place"><Edit2 size={14}/></button>}
+            {hasStory && <button onClick={() => onAIRequest(block.id, 'regenerate-story')} className="p-1 text-neutral-400 hover:text-amber-600 rounded" title="Regenerate Story (Creates branch)"><GitBranch size={14}/></button>}
+            {!hasStory && (
+              <button onClick={() => onAIRequest(block.id, 'fill-missing-stories')} className="flex items-center gap-1 text-xs font-medium text-purple-600 hover:text-purple-800 px-1.5 py-0.5 bg-purple-50 rounded-sm" title="Generate missing stories up to here">
+                 <Wand2 size={12} /> Fill To Here
+              </button>
+            )}
+          </div>
+
           <textarea
             id={`block-${block.id}-story`}
             ref={storyRef}
@@ -1450,40 +1539,60 @@ const BlockRow = ({
 
 // Ghost Row
 const GhostRow = ({ lastBlockId, showOutlines, onAIRequest, onAppend }) => {
-  const [isHovered, setIsHovered] = useState(false);
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
+  const [outlineGenCount, setOutlineGenCount] = useState(3);
+  const ghostGenCountRef = useRef(null);
+
+  useEffect(() => {
+    const el = ghostGenCountRef.current;
+    if (!el) return;
+    const handleWheel = (e) => {
+      e.preventDefault();
+      setOutlineGenCount(c => Math.max(1, Math.min(10, c + (e.deltaY > 0 ? -1 : 1))));
+    };
+    el.addEventListener('wheel', handleWheel, { passive: false });
+    return () => el.removeEventListener('wheel', handleWheel);
+  }, []);
 
   return (
     <React.Fragment>
       {showOutlines && (
         <div 
-          className="col-start-1 relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4 group/ghost"
+          className="col-start-1 relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4 group/ghostoutline"
           onClick={onAppend}
         >
+          {/* Top-Right Outline Generation Menu for Ghost Row */}
           <div 
-            className="absolute left-0 top-0 bottom-0 w-8 md:w-12 z-20 cursor-pointer md:cursor-default"
-            onClick={(e) => { e.stopPropagation(); setIsMobileMenuOpen(!isMobileMenuOpen); }}
-            onMouseEnter={() => setIsHovered(true)} 
-            onMouseLeave={() => { setIsHovered(false); setIsMobileMenuOpen(false); }}
+            className={`absolute right-4 bottom-full mb-1 z-30 flex items-center gap-1 bg-white shadow-md border border-neutral-200 rounded-md p-1 transition-opacity opacity-0 group-hover/ghostoutline:opacity-100`}
+            onMouseDown={(e) => e.stopPropagation()}
           >
-            <div className={`absolute left-1 md:left-0 top-3 md:top-2 flex flex-col md:flex-row items-center gap-1 md:space-x-1 bg-white shadow-sm border border-neutral-100 rounded-md p-1 transition-opacity
-               ${isHovered || isMobileMenuOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}
-            `}>
-              <button onClick={(e) => { e.stopPropagation(); onAIRequest('wand'); }} className="p-1.5 md:p-1 text-neutral-400 hover:text-purple-600 rounded transition-colors" title="Generate Next Block">
-                <Wand2 size={16} />
-              </button>
-              <button onClick={(e) => { e.stopPropagation(); onAIRequest('multiple-outlines'); }} className="p-1.5 md:p-1 text-neutral-400 hover:text-purple-600 rounded transition-colors" title="Generate Next 3 Outlines">
-                <Layers size={16} />
-              </button>
+            <div className="flex items-center" title="Generate Outlines (Scroll to change count)" ref={ghostGenCountRef}>
+               <Layers size={14} className="text-purple-600 ml-1 mr-1"/>
+               <input 
+                 type="number" 
+                 min="1" max="10" 
+                 value={outlineGenCount} 
+                 onChange={e => setOutlineGenCount(parseInt(e.target.value)||1)}
+                 className="w-8 text-xs text-center border border-neutral-200 rounded-sm focus:ring-1 focus:ring-purple-400 p-0 mr-1 h-5"
+               />
+               <button onClick={(e) => { e.stopPropagation(); onAIRequest('multiple-outlines', outlineGenCount); }} className="text-xs font-medium text-purple-600 hover:text-purple-800 px-1 bg-purple-50 rounded-sm h-5">Gen Outlines</button>
             </div>
           </div>
-          <span className="text-neutral-400 italic text-[16px] md:text-sm opacity-0 group-hover/ghost:opacity-100 transition-opacity">Add outline...</span>
+          
+          <span className="text-neutral-400 italic text-[16px] md:text-sm opacity-0 group-hover/ghostoutline:opacity-100 transition-opacity">Add outline...</span>
         </div>
       )}
       <div 
-        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} relative px-6 md:px-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4`}
+        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} relative px-6 md:px-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4 group/ghoststory`}
         onClick={onAppend}
       >
+        <div 
+            className={`absolute right-4 bottom-full mb-1 z-30 flex items-center gap-1 bg-white shadow-md border border-neutral-200 rounded-md p-1 transition-opacity opacity-0 group-hover/ghoststory:opacity-100`}
+            onMouseDown={(e) => e.stopPropagation()}
+        >
+            <button onClick={(e) => { e.stopPropagation(); onAIRequest('wand'); }} className="flex items-center gap-1 text-xs font-medium text-purple-600 hover:text-purple-800 px-1.5 py-0.5 bg-purple-50 rounded-sm" title="Generate Next Block">
+               <Wand2 size={12} /> Gen Next
+            </button>
+        </div>
       </div>
     </React.Fragment>
   );
