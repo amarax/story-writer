@@ -1312,9 +1312,7 @@ ${currentConceptsStr || "(Database is currently empty)"}`;
                        value={visibleConceptsText}
                        onChange={handleConceptsChange}
                        readOnly={!!viewingConceptVersion}
-                       className={`w-full resize-none overflow-hidden border-none outline-none focus:ring-0 leading-relaxed font-sans text-[16px] md:text-[15px] p-4 pb-32 relative z-10 touch-manipulation
-                         ${viewingConceptVersion ? 'bg-neutral-50/50 text-transparent caret-transparent selection:bg-neutral-200 cursor-not-allowed' : 'bg-transparent text-transparent caret-black selection:bg-blue-200/50'}
-                       `}
+                       className={`w-full resize-none overflow-hidden border-none outline-none focus:ring-0 leading-relaxed font-sans text-[16px] md:text-[15px] p-4 pb-32 relative z-10 touch-manipulation bg-transparent text-transparent selection:bg-blue-200/50 ${viewingConceptVersion ? 'caret-transparent' : 'caret-black'}`}
                        spellCheck={false}
                        placeholder="Write naturally...&#10;&#10;# Concept Name&#10;Description of the concept here.&#10;&#10;Tags with #tag and aliases with @alias or @[multi word]."
                     />
@@ -1624,7 +1622,7 @@ const BlockRow = ({
       {/* OUTLINE COLUMN (Grid Col 1) */}
       {showOutlines && (
         <div 
-          className={`col-start-1 ${isFirst ? 'snap-start' : ''} relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 transition-opacity group/outline
+          className={`col-start-1 snap-start relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 transition-opacity group/outline
             ${isFocused || isMobileMenuOpen ? 'opacity-100' : 'opacity-80 md:opacity-70'}
           `}
         >
@@ -1736,7 +1734,7 @@ const BlockRow = ({
 
       {/* STORY COLUMN (Grid Col 2) */}
       <div 
-        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} ${isFirst ? 'snap-start' : ''} relative px-6 md:px-6 py-4 md:py-2 transition-opacity group/story
+        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} snap-start relative px-6 md:px-6 py-4 md:py-2 transition-opacity group/story
           ${isFocused || isMobileMenuOpen ? 'opacity-100' : 'opacity-90'}
         `}
       >
@@ -1810,7 +1808,7 @@ const GhostRow = ({ lastBlockId, showOutlines, onAIRequest, onAppend }) => {
     <React.Fragment>
       {showOutlines && (
         <div 
-          className="col-start-1 relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4 group/ghostoutline"
+          className="col-start-1 snap-start relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4 group/ghostoutline"
           onClick={onAppend}
         >
           {/* Top-Right Outline Generation Menu for Ghost Row */}
@@ -1835,7 +1833,7 @@ const GhostRow = ({ lastBlockId, showOutlines, onAIRequest, onAppend }) => {
         </div>
       )}
       <div 
-        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} relative px-6 md:px-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4 group/ghoststory`}
+        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} snap-start relative px-6 md:px-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4 group/ghoststory`}
         onClick={onAppend}
       >
         <div 
