@@ -3,7 +3,7 @@ import {
   GripVertical, Plus, GitBranch, Download, Upload, 
   BookOpen, Type, Trash2, Wand2, Settings, ChevronRight, 
   ChevronLeft, Columns, Layers, Loader2, PanelRightClose, PanelRightOpen,
-  Edit2, List, Maximize, Sparkles, X
+  Edit2, List, Maximize, Sparkles, X, Network, FileText
 } from 'lucide-react';
 
 // --- Utility Functions ---
@@ -61,7 +61,7 @@ const parseConceptsText = (text) => {
   const blocks = text.split(/(?=^#\s+)/m).filter(b => b.trim());
   const newConcepts = {};
   
-  blocks.forEach(block => {
+  blocks.forEach((block, index) => {
     const lines = block.split('\n');
     const headerMatch = lines[0].match(/^#\s+(.+)$/);
     if (!headerMatch) return;
@@ -94,7 +94,7 @@ const parseConceptsText = (text) => {
     name = name.trim();
     const id = name.toLowerCase();
 
-    newConcepts[id] = { id, name, aliases: [...new Set(aliases)], category, description: block.trim() };
+    newConcepts[id] = { id, index, name, aliases: [...new Set(aliases)], category, description: block.trim() };
   });
   return newConcepts;
 };
@@ -123,6 +123,361 @@ const getRelevantConceptsPrompt = (textToSearch, conceptsDict) => {
     
   return contentStr ? `\n\nRelevant Concept Database Reference:\n${contentStr}` : "";
 };
+
+// --- Force Directed Graph Sub-Component ---
+const CATEGORY_COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#14b8a6'];
+const getCategoryColor = (category) => {
+    if (!category) return '#94a3b8';
+    const normalized = category.toLowerCase();
+    let hash = 0;
+    for (let i = 0; i < normalized.length; i++) hash = normalized.charCodeAt(i) + ((hash << 5) - hash);
+    return CATEGORY_COLORS[Math.abs(hash) % CATEGORY_COLORS.length];
+};
+
+const ConceptGraph = ({ concepts, onConceptClick }) => {
+    const canvasRef = useRef(null);
+    const wrapperRef = useRef(null);
+
+    const stateRef = useRef({
+        nodes: [],
+        links: [],
+        transform: { x: 0, y: 0, k: 1 },
+        draggedNode: null,
+        hoveredNode: null,
+    });
+
+    // 1. Build Nodes & Edges from Concept Dictionary
+    useEffect(() => {
+        const oldNodesMap = new Map(stateRef.current.nodes.map(n => [n.id, n]));
+        const oldNodesByIndex = new Map(stateRef.current.nodes.map(n => [n.index, n]));
+        const matchedOldNodes = new Set();
+        
+        const conceptValues = Object.values(concepts);
+
+        // First pass: identify old nodes matched by exact ID to prevent index fallback collisions
+        conceptValues.forEach(c => {
+            if (oldNodesMap.has(c.id)) {
+                matchedOldNodes.add(c.id);
+            }
+        });
+        
+        const newNodes = conceptValues.map(c => {
+            let old = oldNodesMap.get(c.id);
+            
+            // Fallback: If name changed (ID changed) but it's the same editor block index, maintain position
+            if (!old) {
+                const fallback = oldNodesByIndex.get(c.index);
+                if (fallback && !matchedOldNodes.has(fallback.id)) {
+                    old = fallback;
+                    matchedOldNodes.add(fallback.id);
+                }
+            }
+
+            return {
+                id: c.id,
+                index: c.index,
+                name: c.name,
+                category: c.category,
+                x: old ? old.x : (Math.random() - 0.5) * 500,
+                y: old ? old.y : (Math.random() - 0.5) * 500,
+                vx: old ? old.vx : 0,
+                vy: old ? old.vy : 0,
+                radius: 24
+            };
+        });
+
+        const newLinks = [];
+        conceptValues.forEach(source => {
+            conceptValues.forEach(target => {
+                if (source.id === target.id) return;
+                const phrases = [target.name, ...(target.aliases || [])].filter(p => p && p.trim().length > 2);
+                for (const phrase of phrases) {
+                    const escapeRegExp = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+                    const regex = new RegExp(`\\b${escapeRegExp(phrase)}\\b`, 'i');
+                    if (regex.test(source.description)) {
+                        newLinks.push({ source: source.id, target: target.id });
+                        break;
+                    }
+                }
+            });
+        });
+
+        stateRef.current.nodes = newNodes;
+        stateRef.current.links = newLinks;
+    }, [concepts]);
+
+    // 2. Physics & Rendering Engine
+    useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const ctx = canvas.getContext('2d');
+        let animationFrameId;
+
+        const resizeObserver = new ResizeObserver((entries) => {
+            for (let entry of entries) {
+                // Handle HiDPI displays for sharp text rendering
+                const dpr = window.devicePixelRatio || 1;
+                canvas.width = entry.contentRect.width * dpr;
+                canvas.height = entry.contentRect.height * dpr;
+                ctx.scale(dpr, dpr);
+                canvas.style.width = `${entry.contentRect.width}px`;
+                canvas.style.height = `${entry.contentRect.height}px`;
+            }
+        });
+        resizeObserver.observe(wrapperRef.current);
+
+        const render = () => {
+            const { nodes, links, transform, hoveredNode, draggedNode } = stateRef.current;
+            const rect = canvas.getBoundingClientRect();
+            const width = rect.width;
+            const height = rect.height;
+
+            // --- Physics Integration ---
+            // 1. Repulsion (Coulomb)
+            for (let i = 0; i < nodes.length; i++) {
+                for (let j = i + 1; j < nodes.length; j++) {
+                    const n1 = nodes[i], n2 = nodes[j];
+                    let dx = n2.x - n1.x;
+                    let dy = n2.y - n1.y;
+                    let distSq = dx*dx + dy*dy;
+                    if (distSq === 0) { dx = (Math.random()-0.5)*10; dy = (Math.random()-0.5)*10; distSq = dx*dx+dy*dy; }
+                    const dist = Math.sqrt(distSq);
+                    const force = 6000 / distSq; 
+                    const fx = (dx / dist) * force;
+                    const fy = (dy / dist) * force;
+                    n1.vx -= fx; n1.vy -= fy;
+                    n2.vx += fx; n2.vy += fy;
+                }
+            }
+
+            // 2. Attraction (Springs)
+            links.forEach(l => {
+                const n1 = nodes.find(n => n.id === l.source);
+                const n2 = nodes.find(n => n.id === l.target);
+                if (!n1 || !n2) return;
+                let dx = n2.x - n1.x;
+                let dy = n2.y - n1.y;
+                const dist = Math.sqrt(dx*dx + dy*dy) || 1;
+                const force = 0.03 * (dist - 200); // Spring rest length = 200
+                const fx = (dx / dist) * force;
+                const fy = (dy / dist) * force;
+                n1.vx += fx; n1.vy += fy;
+                n2.vx -= fx; n2.vy -= fy;
+            });
+
+            // 3. Gravity/Centering & Position Update
+            nodes.forEach(n => {
+                n.vx += (0 - n.x) * 0.003; 
+                n.vy += (0 - n.y) * 0.003;
+                n.vx *= 0.85; // Damping/Friction
+                n.vy *= 0.85;
+                
+                if (draggedNode && draggedNode.id === n.id) {
+                    n.vx = 0; n.vy = 0; // Fix position if user is dragging
+                } else {
+                    n.x += n.vx;
+                    n.y += n.vy;
+                }
+            });
+
+            // --- Drawing ---
+            ctx.clearRect(0, 0, width, height);
+            ctx.save();
+            
+            // Apply Camera Transform
+            ctx.translate(width/2 + transform.x, height/2 + transform.y);
+            ctx.scale(transform.k, transform.k);
+
+            // Draw Edges
+            ctx.strokeStyle = '#cbd5e1';
+            ctx.lineWidth = 2 / transform.k;
+            links.forEach(l => {
+                const n1 = nodes.find(n => n.id === l.source);
+                const n2 = nodes.find(n => n.id === l.target);
+                if (n1 && n2) {
+                    ctx.beginPath();
+                    ctx.moveTo(n1.x, n1.y);
+                    ctx.lineTo(n2.x, n2.y);
+                    ctx.stroke();
+                }
+            });
+
+            // Draw Nodes
+            nodes.forEach(n => {
+                ctx.beginPath();
+                ctx.arc(n.x, n.y, n.radius, 0, 2 * Math.PI);
+                ctx.fillStyle = getCategoryColor(n.category);
+                ctx.fill();
+                
+                // Hover outline
+                if (hoveredNode && hoveredNode.id === n.id) {
+                    ctx.lineWidth = 6 / transform.k;
+                    ctx.strokeStyle = '#1e293b';
+                    ctx.stroke();
+                } else {
+                    ctx.lineWidth = 3 / transform.k;
+                    ctx.strokeStyle = '#ffffff';
+                    ctx.stroke();
+                }
+
+                // Text Label
+                ctx.fillStyle = '#0f172a';
+                const fontSize = Math.max(12 / transform.k, 4); 
+                ctx.font = `600 ${fontSize}px ui-sans-serif, system-ui, sans-serif`;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'top';
+                ctx.fillText(n.name, n.x, n.y + n.radius + (6 / transform.k));
+            });
+
+            ctx.restore();
+            animationFrameId = requestAnimationFrame(render);
+        };
+        
+        render();
+
+        return () => {
+            cancelAnimationFrame(animationFrameId);
+            resizeObserver.disconnect();
+        };
+    }, []);
+
+    // 3. Interactions (Pan, Zoom, Drag)
+    useEffect(() => {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+
+        let isDragging = false;
+        let isPanning = false;
+        let lastMouse = { x: 0, y: 0 };
+        let dragDist = 0; // Track movement to distinguish click from drag
+
+        const getGraphCoords = (mx, my) => {
+            const rect = canvas.getBoundingClientRect();
+            const { x: tx, y: ty, k } = stateRef.current.transform;
+            return {
+                x: (mx - rect.width/2 - tx) / k,
+                y: (my - rect.height/2 - ty) / k
+            };
+        };
+
+        const onMouseDown = (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            lastMouse = { x: mx, y: my };
+            dragDist = 0;
+            
+            const { x: gx, y: gy } = getGraphCoords(mx, my);
+            
+            let clickedNode = null;
+            for (let i = stateRef.current.nodes.length - 1; i >= 0; i--) {
+                const n = stateRef.current.nodes[i];
+                const dx = n.x - gx;
+                const dy = n.y - gy;
+                if (dx*dx + dy*dy <= n.radius*n.radius) {
+                    clickedNode = n;
+                    break;
+                }
+            }
+            
+            if (clickedNode) {
+                isDragging = true;
+                stateRef.current.draggedNode = clickedNode;
+            } else {
+                isPanning = true;
+            }
+        };
+
+        const onMouseMove = (e) => {
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            const dx = mx - lastMouse.x;
+            const dy = my - lastMouse.y;
+            
+            const { x: gx, y: gy } = getGraphCoords(mx, my);
+            
+            if (isDragging && stateRef.current.draggedNode) {
+                stateRef.current.draggedNode.x = gx;
+                stateRef.current.draggedNode.y = gy;
+                stateRef.current.draggedNode.vx = 0;
+                stateRef.current.draggedNode.vy = 0;
+                dragDist += Math.abs(dx) + Math.abs(dy);
+            } else if (isPanning) {
+                stateRef.current.transform.x += dx;
+                stateRef.current.transform.y += dy;
+                dragDist += Math.abs(dx) + Math.abs(dy);
+            } else {
+                // Hover detection
+                let hovered = null;
+                for (let i = stateRef.current.nodes.length - 1; i >= 0; i--) {
+                    const n = stateRef.current.nodes[i];
+                    const ndx = n.x - gx;
+                    const ndy = n.y - gy;
+                    if (ndx*ndx + ndy*ndy <= n.radius*n.radius) {
+                        hovered = n;
+                        break;
+                    }
+                }
+                if (stateRef.current.hoveredNode !== hovered) {
+                    stateRef.current.hoveredNode = hovered;
+                    canvas.style.cursor = hovered ? 'grab' : 'grab'; // Custom cursor via state
+                }
+            }
+            lastMouse = { x: mx, y: my };
+        };
+
+        const onMouseUp = () => {
+            if (isDragging && stateRef.current.draggedNode && dragDist < 5) {
+                 onConceptClick(stateRef.current.draggedNode.id);
+            }
+            isDragging = false;
+            isPanning = false;
+            stateRef.current.draggedNode = null;
+        };
+
+        const onWheel = (e) => {
+            e.preventDefault();
+            const rect = canvas.getBoundingClientRect();
+            const mx = e.clientX - rect.left;
+            const my = e.clientY - rect.top;
+            
+            const scaleAdjust = Math.exp(-e.deltaY * 0.002);
+            const t = stateRef.current.transform;
+            
+            const newK = Math.min(Math.max(t.k * scaleAdjust, 0.1), 5);
+            const actualAdjust = newK / t.k;
+            
+            t.x = (mx - rect.width/2) - (mx - rect.width/2 - t.x) * actualAdjust;
+            t.y = (my - rect.height/2) - (my - rect.height/2 - t.y) * actualAdjust;
+            t.k = newK;
+        };
+
+        canvas.addEventListener('mousedown', onMouseDown);
+        window.addEventListener('mousemove', onMouseMove);
+        window.addEventListener('mouseup', onMouseUp);
+        canvas.addEventListener('wheel', onWheel, { passive: false });
+
+        return () => {
+            canvas.removeEventListener('mousedown', onMouseDown);
+            window.removeEventListener('mousemove', onMouseMove);
+            window.removeEventListener('mouseup', onMouseUp);
+            canvas.removeEventListener('wheel', onWheel);
+        };
+    }, [onConceptClick]);
+
+    return (
+        <div ref={wrapperRef} className="w-full h-full bg-neutral-50 overflow-hidden relative" style={{ cursor: stateRef.current.isPanning ? 'grabbing' : 'grab' }}>
+            <canvas ref={canvasRef} className="block w-full h-full outline-none" />
+            <div className="absolute top-4 left-4 flex gap-2">
+               <div className="bg-white/80 backdrop-blur-sm border border-neutral-200 shadow-sm text-xs text-neutral-500 px-3 py-1.5 rounded-full font-medium">
+                  Scroll to zoom • Click & drag to move • Click node to view
+               </div>
+            </div>
+        </div>
+    );
+};
+
 
 // --- API & AI Helper ---
 const apiKey = ""; // Injected by execution environment
@@ -181,6 +536,7 @@ const conceptsSchema = {
 // --- Main Component ---
 export default function StoryWriterApp() {
   const [projectData, setProjectData] = useState(DEFAULT_STATE);
+  const [mainView, setMainView] = useState('story'); // 'story' or 'graph'
   const [activeTab, setActiveTab] = useState('concepts'); 
   const [focusedBlock, setFocusedBlock] = useState({ id: null, field: null }); 
   const [generatingState, setGeneratingState] = useState({ ids: [], type: null }); 
@@ -503,6 +859,7 @@ export default function StoryWriterApp() {
   };
 
   const focusBlock = (id, field, cursorPosition = 'end') => {
+    if (mainView !== 'story') return; // Don't focus if map is active
     setFocusedBlock({ id, field });
     setTimeout(() => {
       const el = document.getElementById(`block-${id}-${field}`);
@@ -1123,18 +1480,31 @@ ${currentConceptsStr || "(Database is currently empty)"}`;
         
         {/* Header */}
         <header className="h-14 border-b border-neutral-200 flex items-center justify-between px-4 md:px-6 bg-white shrink-0 z-20 relative">
-          <input 
-            type="text" 
-            className="text-[16px] md:text-lg font-semibold bg-transparent border-none outline-none focus:ring-0 truncate w-1/3"
-            value={projectData.title}
-            onChange={(e) => setProjectData({...projectData, title: e.target.value})}
-            placeholder="Story Title"
-          />
+          <div className="flex items-center gap-4 w-1/3 min-w-[250px]">
+              <div className="flex bg-neutral-100 rounded-md p-0.5 border border-neutral-200 shrink-0">
+                <button onClick={() => setMainView('story')} className={`px-2 md:px-3 py-1.5 flex items-center gap-1.5 rounded-sm text-[13px] md:text-sm font-medium transition-colors ${mainView === 'story' ? 'bg-white shadow-sm text-neutral-900' : 'text-neutral-500 hover:text-neutral-700'}`}>
+                  <FileText size={14} /> <span className="hidden lg:inline">Story</span>
+                </button>
+                <button onClick={() => setMainView('graph')} className={`px-2 md:px-3 py-1.5 flex items-center gap-1.5 rounded-sm text-[13px] md:text-sm font-medium transition-colors ${mainView === 'graph' ? 'bg-white shadow-sm text-neutral-900' : 'text-neutral-500 hover:text-neutral-700'}`}>
+                  <Network size={14} /> <span className="hidden lg:inline">World Map</span>
+                </button>
+              </div>
+              <input 
+                type="text" 
+                className="text-[16px] md:text-lg font-semibold bg-transparent border-none outline-none focus:ring-0 truncate w-full"
+                value={projectData.title}
+                onChange={(e) => setProjectData({...projectData, title: e.target.value})}
+                placeholder="Story Title"
+              />
+          </div>
+
           <div className="flex items-center space-x-1 md:space-x-2 text-neutral-500">
-            <button onClick={() => setShowOutlines(!showOutlines)} className="p-1.5 md:p-2 hover:bg-neutral-100 rounded-md transition-colors flex items-center space-x-2" title={showOutlines ? "Hide Outlines" : "Show Outlines"}>
-              {showOutlines ? <Columns size={18} className="text-blue-600" /> : <Columns size={18} />}
-              <span className="text-sm font-medium hidden md:inline">{showOutlines ? 'Dual Pane' : 'Story Only'}</span>
-            </button>
+            {mainView === 'story' && (
+                <button onClick={() => setShowOutlines(!showOutlines)} className="p-1.5 md:p-2 hover:bg-neutral-100 rounded-md transition-colors flex items-center space-x-2" title={showOutlines ? "Hide Outlines" : "Show Outlines"}>
+                  {showOutlines ? <Columns size={18} className="text-blue-600" /> : <Columns size={18} />}
+                  <span className="text-sm font-medium hidden lg:inline">{showOutlines ? 'Dual Pane' : 'Story Only'}</span>
+                </button>
+            )}
             <div className="w-px h-4 bg-neutral-300 mx-1 md:mx-2"></div>
             <label className="cursor-pointer p-1.5 md:p-2 hover:bg-neutral-100 rounded-md transition-colors" title="Import JSON">
               <Upload size={18} />
@@ -1149,71 +1519,75 @@ ${currentConceptsStr || "(Database is currently empty)"}`;
           </div>
         </header>
 
-        {/* Unified 2D Scroll Container */}
-        <div className="flex-1 relative overflow-auto snap-x snap-mandatory scrollbar-none" ref={editorContainerRef} style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
-          <div className={`mx-auto flex flex-col min-h-full pb-64 pt-8 md:pt-12 px-0 md:px-12 lg:px-24 transition-all duration-300 ${showOutlines ? 'w-[185vw] md:w-full max-w-5xl' : 'w-full max-w-5xl'}`}>
-            
-            <style>{`.scrollbar-none::-webkit-scrollbar { display: none; }`}</style>
-            
-            {/* Grid Container explicitly forcing minimal full height mapping */}
-            <div className={`flex-1 grid w-full relative content-start ${showOutlines ? 'grid-cols-[85vw_100vw] md:grid-cols-[minmax(250px,1fr)_2fr]' : 'grid-cols-[100vw] md:grid-cols-1'}`}>
+        {mainView === 'story' ? (
+            /* Unified 2D Scroll Container */
+            <div className="flex-1 relative overflow-auto snap-x snap-mandatory scrollbar-none" ref={editorContainerRef} style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+              <div className={`mx-auto flex flex-col min-h-full pb-64 pt-8 md:pt-12 px-0 md:px-12 lg:px-24 transition-all duration-300 ${showOutlines ? 'w-[185vw] md:w-full max-w-5xl' : 'w-full max-w-5xl'}`}>
                 
-                {/* Vertical Line on Desktop - Absolute positioned to perfectly divide the minmax(250px, 1fr) and 2fr columns */}
-                {showOutlines && (
-                   <div className="absolute top-0 bottom-0 w-px bg-neutral-200 hidden md:block z-0 pointer-events-none" style={{ left: 'max(250px, 33.333333%)' }}></div>
-                )}
+                <style>{`.scrollbar-none::-webkit-scrollbar { display: none; }`}</style>
+                
+                {/* Grid Container explicitly forcing minimal full height mapping */}
+                <div className={`flex-1 grid w-full relative content-start ${showOutlines ? 'grid-cols-[85vw_100vw] md:grid-cols-[minmax(250px,1fr)_2fr]' : 'grid-cols-[100vw] md:grid-cols-1'}`}>
+                    
+                    {/* Vertical Line on Desktop - Absolute positioned to perfectly divide the minmax(250px, 1fr) and 2fr columns */}
+                    {showOutlines && (
+                       <div className="absolute top-0 bottom-0 w-px bg-neutral-200 hidden md:block z-0 pointer-events-none" style={{ left: 'max(250px, 33.333333%)' }}></div>
+                    )}
 
-                {activePath.map((block, index) => {
-                  const parentBlock = findParent(block.id, projectData.blocks);
-                  const siblings = parentBlock ? parentBlock.childrenIds : [];
-                  const currentSiblingIndex = siblings.indexOf(block.id);
+                    {activePath.map((block, index) => {
+                      const parentBlock = findParent(block.id, projectData.blocks);
+                      const siblings = parentBlock ? parentBlock.childrenIds : [];
+                      const currentSiblingIndex = siblings.indexOf(block.id);
 
-                  return (
-                    <BlockRow 
-                      key={block.id}
-                      block={block}
-                      index={index}
-                      isFirst={index === 0}
-                      activePathLength={activePath.length}
-                      siblings={siblings}
-                      currentSiblingIndex={currentSiblingIndex}
-                      parentBlockId={parentBlock ? parentBlock.id : null}
-                      concepts={projectData.concepts}
-                      showOutlines={showOutlines}
-                      isPanelOpen={isPanelOpen}
-                      isOutlineEmptyGlobal={isOutlineEmptyGlobal}
-                      isStoryEmptyGlobal={isStoryEmptyGlobal}
-                      focusedField={focusedBlock.id === block.id ? focusedBlock.field : null}
-                      generatingState={generatingState}
-                      dragState={dragState}
-                      setDragState={setDragState}
-                      onFocus={(field) => setFocusedBlock({ id: block.id, field })}
-                      onTab={(field, isShift) => handleTabNavigate(index, field, isShift)}
-                      onNavigate={handleNavigate}
-                      onChangeOutline={(outlineText) => updateBlock(block.id, { outlineText })}
-                      onChangeStory={(storyText) => updateBlock(block.id, { storyText })}
-                      onSplit={(cursorPos, field) => handleBlockSplit(block.id, cursorPos, field)}
-                      onMerge={(field) => handleBlockMerge(block.id, field)}
-                      onBranch={handleBranchCreate}
-                      onSwitchBranch={switchBranch}
-                      onAIRequest={handleAIGeneration}
-                      onConceptClick={handleConceptClick}
-                    />
-                  );
-                })}
+                      return (
+                        <BlockRow 
+                          key={block.id}
+                          block={block}
+                          index={index}
+                          isFirst={index === 0}
+                          activePathLength={activePath.length}
+                          siblings={siblings}
+                          currentSiblingIndex={currentSiblingIndex}
+                          parentBlockId={parentBlock ? parentBlock.id : null}
+                          concepts={projectData.concepts}
+                          showOutlines={showOutlines}
+                          isPanelOpen={isPanelOpen}
+                          isOutlineEmptyGlobal={isOutlineEmptyGlobal}
+                          isStoryEmptyGlobal={isStoryEmptyGlobal}
+                          focusedField={focusedBlock.id === block.id ? focusedBlock.field : null}
+                          generatingState={generatingState}
+                          dragState={dragState}
+                          setDragState={setDragState}
+                          onFocus={(field) => setFocusedBlock({ id: block.id, field })}
+                          onTab={(field, isShift) => handleTabNavigate(index, field, isShift)}
+                          onNavigate={handleNavigate}
+                          onChangeOutline={(outlineText) => updateBlock(block.id, { outlineText })}
+                          onChangeStory={(storyText) => updateBlock(block.id, { storyText })}
+                          onSplit={(cursorPos, field) => handleBlockSplit(block.id, cursorPos, field)}
+                          onMerge={(field) => handleBlockMerge(block.id, field)}
+                          onBranch={handleBranchCreate}
+                          onSwitchBranch={switchBranch}
+                          onAIRequest={handleAIGeneration}
+                          onConceptClick={handleConceptClick}
+                        />
+                      );
+                    })}
 
-                {/* Ghost Block */}
-                {!isLastBlockEmpty && lastBlock && generatingState.ids.length === 0 && (
-                  <GhostRow 
-                     lastBlockId={lastBlock.id} 
-                     showOutlines={showOutlines} 
-                     onAIRequest={(mode, count) => handleAIGeneration(lastBlock.id, mode, true, count)}
-                     onAppend={() => appendNewBlock(lastBlock.id, 'story')}
-                  />
-                )}
+                    {/* Ghost Block */}
+                    {!isLastBlockEmpty && lastBlock && generatingState.ids.length === 0 && (
+                      <GhostRow 
+                         lastBlockId={lastBlock.id} 
+                         showOutlines={showOutlines} 
+                         onAIRequest={(mode, count) => handleAIGeneration(lastBlock.id, mode, true, count)}
+                         onAppend={() => appendNewBlock(lastBlock.id, 'story')}
+                      />
+                    )}
+                </div>
+              </div>
             </div>
-          </div>
-        </div>
+        ) : (
+            <ConceptGraph concepts={projectData.concepts} onConceptClick={handleConceptClick} />
+        )}
       </div>
 
       {/* RIGHT: Sidebar Panels */}
