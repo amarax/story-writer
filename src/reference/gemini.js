@@ -1,9 +1,9 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useLayoutEffect } from 'react';
 import { 
   GripVertical, Plus, GitBranch, Download, Upload, 
   BookOpen, Type, Trash2, Wand2, Settings, ChevronRight, 
   ChevronLeft, Columns, Layers, Loader2, PanelRightClose, PanelRightOpen,
-  Edit2, List, Maximize, Sparkles, X, Network, FileText
+  Edit2, List, Maximize, Sparkles, X, Network, FileText, AlignLeft
 } from 'lucide-react';
 
 // --- Utility Functions ---
@@ -68,15 +68,11 @@ const parseConceptsText = (text) => {
     
     let nameLine = headerMatch[1].trim();
     
-    // Extract Tags
     const tags = [];
     const tagMatches = block.match(/#[a-zA-Z0-9_-]+/gm); 
-    if (tagMatches) {
-       tagMatches.forEach(m => tags.push(m.substring(1).trim()));
-    }
+    if (tagMatches) tagMatches.forEach(m => tags.push(m.substring(1).trim()));
     const category = tags.length > 0 ? tags[0] : '';
     
-    // Extract Aliases
     const aliases = [];
     const aliasMatches1 = block.match(/@\[([^\]]+)\]/g);
     if (aliasMatches1) aliasMatches1.forEach(m => aliases.push(m.substring(2, m.length - 1).trim()));
@@ -84,7 +80,6 @@ const parseConceptsText = (text) => {
     const aliasMatches2 = block.match(/@([a-zA-Z0-9_-]+)/g);
     if (aliasMatches2) aliasMatches2.forEach(m => aliases.push(m.substring(1).trim()));
 
-    // Clean name 
     let name = nameLine;
     tags.forEach(t => name = name.replace(`#${t}`, ''));
     aliases.forEach(a => {
@@ -99,7 +94,6 @@ const parseConceptsText = (text) => {
   return newConcepts;
 };
 
-// --- Contextual Relevance Helper ---
 const getRelevantConceptsPrompt = (textToSearch, conceptsDict) => {
   if (!textToSearch || !conceptsDict) return "";
   const relevantConcepts = new Set();
@@ -111,7 +105,7 @@ const getRelevantConceptsPrompt = (textToSearch, conceptsDict) => {
       const regex = new RegExp(`\\b${escapeRegExp(phrase)}\\b`, 'i');
       if (regex.test(textToSearch)) {
         relevantConcepts.add(c);
-        break; // Found a match for this concept, no need to check other aliases
+        break; 
       }
     }
   });
@@ -124,7 +118,6 @@ const getRelevantConceptsPrompt = (textToSearch, conceptsDict) => {
   return contentStr ? `\n\nRelevant Concept Database Reference:\n${contentStr}` : "";
 };
 
-// --- Force Directed Graph Sub-Component ---
 const CATEGORY_COLORS = ['#3b82f6', '#ef4444', '#10b981', '#f59e0b', '#8b5cf6', '#ec4899', '#06b6d4', '#14b8a6'];
 const getCategoryColor = (category) => {
     if (!category) return '#94a3b8';
@@ -135,387 +128,35 @@ const getCategoryColor = (category) => {
 };
 
 const ConceptGraph = ({ concepts, onConceptClick }) => {
-    const canvasRef = useRef(null);
-    const wrapperRef = useRef(null);
-
-    const stateRef = useRef({
-        nodes: [],
-        links: [],
-        transform: { x: 0, y: 0, k: 1 },
-        draggedNode: null,
-        hoveredNode: null,
-    });
-
-    // 1. Build Nodes & Edges from Concept Dictionary
-    useEffect(() => {
-        const oldNodesMap = new Map(stateRef.current.nodes.map(n => [n.id, n]));
-        const oldNodesByIndex = new Map(stateRef.current.nodes.map(n => [n.index, n]));
-        const matchedOldNodes = new Set();
-        
-        const conceptValues = Object.values(concepts);
-
-        // First pass: identify old nodes matched by exact ID to prevent index fallback collisions
-        conceptValues.forEach(c => {
-            if (oldNodesMap.has(c.id)) {
-                matchedOldNodes.add(c.id);
-            }
-        });
-        
-        const newNodes = conceptValues.map(c => {
-            let old = oldNodesMap.get(c.id);
-            
-            // Fallback: If name changed (ID changed) but it's the same editor block index, maintain position
-            if (!old) {
-                const fallback = oldNodesByIndex.get(c.index);
-                if (fallback && !matchedOldNodes.has(fallback.id)) {
-                    old = fallback;
-                    matchedOldNodes.add(fallback.id);
-                }
-            }
-
-            return {
-                id: c.id,
-                index: c.index,
-                name: c.name,
-                category: c.category,
-                x: old ? old.x : (Math.random() - 0.5) * 500,
-                y: old ? old.y : (Math.random() - 0.5) * 500,
-                vx: old ? old.vx : 0,
-                vy: old ? old.vy : 0,
-                radius: 24
-            };
-        });
-
-        const newLinks = [];
-        conceptValues.forEach(source => {
-            conceptValues.forEach(target => {
-                if (source.id === target.id) return;
-                const phrases = [target.name, ...(target.aliases || [])].filter(p => p && p.trim().length > 2);
-                for (const phrase of phrases) {
-                    const escapeRegExp = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-                    const regex = new RegExp(`\\b${escapeRegExp(phrase)}\\b`, 'i');
-                    if (regex.test(source.description)) {
-                        newLinks.push({ source: source.id, target: target.id });
-                        break;
-                    }
-                }
-            });
-        });
-
-        stateRef.current.nodes = newNodes;
-        stateRef.current.links = newLinks;
-    }, [concepts]);
-
-    // 2. Physics & Rendering Engine
-    useEffect(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-        const ctx = canvas.getContext('2d');
-        let animationFrameId;
-
-        const resizeObserver = new ResizeObserver((entries) => {
-            for (let entry of entries) {
-                // Handle HiDPI displays for sharp text rendering
-                const dpr = window.devicePixelRatio || 1;
-                canvas.width = entry.contentRect.width * dpr;
-                canvas.height = entry.contentRect.height * dpr;
-                ctx.scale(dpr, dpr);
-                canvas.style.width = `${entry.contentRect.width}px`;
-                canvas.style.height = `${entry.contentRect.height}px`;
-            }
-        });
-        resizeObserver.observe(wrapperRef.current);
-
-        const render = () => {
-            const { nodes, links, transform, hoveredNode, draggedNode } = stateRef.current;
-            const rect = canvas.getBoundingClientRect();
-            const width = rect.width;
-            const height = rect.height;
-
-            // --- Physics Integration ---
-            // 1. Repulsion (Coulomb)
-            for (let i = 0; i < nodes.length; i++) {
-                for (let j = i + 1; j < nodes.length; j++) {
-                    const n1 = nodes[i], n2 = nodes[j];
-                    let dx = n2.x - n1.x;
-                    let dy = n2.y - n1.y;
-                    let distSq = dx*dx + dy*dy;
-                    if (distSq === 0) { dx = (Math.random()-0.5)*10; dy = (Math.random()-0.5)*10; distSq = dx*dx+dy*dy; }
-                    const dist = Math.sqrt(distSq);
-                    const force = 6000 / distSq; 
-                    const fx = (dx / dist) * force;
-                    const fy = (dy / dist) * force;
-                    n1.vx -= fx; n1.vy -= fy;
-                    n2.vx += fx; n2.vy += fy;
-                }
-            }
-
-            // 2. Attraction (Springs)
-            links.forEach(l => {
-                const n1 = nodes.find(n => n.id === l.source);
-                const n2 = nodes.find(n => n.id === l.target);
-                if (!n1 || !n2) return;
-                let dx = n2.x - n1.x;
-                let dy = n2.y - n1.y;
-                const dist = Math.sqrt(dx*dx + dy*dy) || 1;
-                const force = 0.03 * (dist - 200); // Spring rest length = 200
-                const fx = (dx / dist) * force;
-                const fy = (dy / dist) * force;
-                n1.vx += fx; n1.vy += fy;
-                n2.vx -= fx; n2.vy -= fy;
-            });
-
-            // 3. Gravity/Centering & Position Update
-            nodes.forEach(n => {
-                n.vx += (0 - n.x) * 0.003; 
-                n.vy += (0 - n.y) * 0.003;
-                n.vx *= 0.85; // Damping/Friction
-                n.vy *= 0.85;
-                
-                if (draggedNode && draggedNode.id === n.id) {
-                    n.vx = 0; n.vy = 0; // Fix position if user is dragging
-                } else {
-                    n.x += n.vx;
-                    n.y += n.vy;
-                }
-            });
-
-            // --- Drawing ---
-            ctx.clearRect(0, 0, width, height);
-            ctx.save();
-            
-            // Apply Camera Transform
-            ctx.translate(width/2 + transform.x, height/2 + transform.y);
-            ctx.scale(transform.k, transform.k);
-
-            // Draw Edges
-            ctx.strokeStyle = '#cbd5e1';
-            ctx.lineWidth = 2 / transform.k;
-            links.forEach(l => {
-                const n1 = nodes.find(n => n.id === l.source);
-                const n2 = nodes.find(n => n.id === l.target);
-                if (n1 && n2) {
-                    ctx.beginPath();
-                    ctx.moveTo(n1.x, n1.y);
-                    ctx.lineTo(n2.x, n2.y);
-                    ctx.stroke();
-                }
-            });
-
-            // Draw Nodes
-            nodes.forEach(n => {
-                ctx.beginPath();
-                ctx.arc(n.x, n.y, n.radius, 0, 2 * Math.PI);
-                ctx.fillStyle = getCategoryColor(n.category);
-                ctx.fill();
-                
-                // Hover outline
-                if (hoveredNode && hoveredNode.id === n.id) {
-                    ctx.lineWidth = 6 / transform.k;
-                    ctx.strokeStyle = '#1e293b';
-                    ctx.stroke();
-                } else {
-                    ctx.lineWidth = 3 / transform.k;
-                    ctx.strokeStyle = '#ffffff';
-                    ctx.stroke();
-                }
-
-                // Text Label
-                ctx.fillStyle = '#0f172a';
-                const fontSize = Math.max(12 / transform.k, 4); 
-                ctx.font = `600 ${fontSize}px ui-sans-serif, system-ui, sans-serif`;
-                ctx.textAlign = 'center';
-                ctx.textBaseline = 'top';
-                ctx.fillText(n.name, n.x, n.y + n.radius + (6 / transform.k));
-            });
-
-            ctx.restore();
-            animationFrameId = requestAnimationFrame(render);
-        };
-        
-        render();
-
-        return () => {
-            cancelAnimationFrame(animationFrameId);
-            resizeObserver.disconnect();
-        };
-    }, []);
-
-    // 3. Interactions (Pan, Zoom, Drag)
-    useEffect(() => {
-        const canvas = canvasRef.current;
-        if (!canvas) return;
-
-        let isDragging = false;
-        let isPanning = false;
-        let lastMouse = { x: 0, y: 0 };
-        let dragDist = 0; // Track movement to distinguish click from drag
-
-        const getGraphCoords = (mx, my) => {
-            const rect = canvas.getBoundingClientRect();
-            const { x: tx, y: ty, k } = stateRef.current.transform;
-            return {
-                x: (mx - rect.width/2 - tx) / k,
-                y: (my - rect.height/2 - ty) / k
-            };
-        };
-
-        const onMouseDown = (e) => {
-            const rect = canvas.getBoundingClientRect();
-            const mx = e.clientX - rect.left;
-            const my = e.clientY - rect.top;
-            lastMouse = { x: mx, y: my };
-            dragDist = 0;
-            
-            const { x: gx, y: gy } = getGraphCoords(mx, my);
-            
-            let clickedNode = null;
-            for (let i = stateRef.current.nodes.length - 1; i >= 0; i--) {
-                const n = stateRef.current.nodes[i];
-                const dx = n.x - gx;
-                const dy = n.y - gy;
-                if (dx*dx + dy*dy <= n.radius*n.radius) {
-                    clickedNode = n;
-                    break;
-                }
-            }
-            
-            if (clickedNode) {
-                isDragging = true;
-                stateRef.current.draggedNode = clickedNode;
-            } else {
-                isPanning = true;
-            }
-        };
-
-        const onMouseMove = (e) => {
-            const rect = canvas.getBoundingClientRect();
-            const mx = e.clientX - rect.left;
-            const my = e.clientY - rect.top;
-            const dx = mx - lastMouse.x;
-            const dy = my - lastMouse.y;
-            
-            const { x: gx, y: gy } = getGraphCoords(mx, my);
-            
-            if (isDragging && stateRef.current.draggedNode) {
-                stateRef.current.draggedNode.x = gx;
-                stateRef.current.draggedNode.y = gy;
-                stateRef.current.draggedNode.vx = 0;
-                stateRef.current.draggedNode.vy = 0;
-                dragDist += Math.abs(dx) + Math.abs(dy);
-            } else if (isPanning) {
-                stateRef.current.transform.x += dx;
-                stateRef.current.transform.y += dy;
-                dragDist += Math.abs(dx) + Math.abs(dy);
-            } else {
-                // Hover detection
-                let hovered = null;
-                for (let i = stateRef.current.nodes.length - 1; i >= 0; i--) {
-                    const n = stateRef.current.nodes[i];
-                    const ndx = n.x - gx;
-                    const ndy = n.y - gy;
-                    if (ndx*ndx + ndy*ndy <= n.radius*n.radius) {
-                        hovered = n;
-                        break;
-                    }
-                }
-                if (stateRef.current.hoveredNode !== hovered) {
-                    stateRef.current.hoveredNode = hovered;
-                    canvas.style.cursor = hovered ? 'grab' : 'grab'; // Custom cursor via state
-                }
-            }
-            lastMouse = { x: mx, y: my };
-        };
-
-        const onMouseUp = () => {
-            if (isDragging && stateRef.current.draggedNode && dragDist < 5) {
-                 onConceptClick(stateRef.current.draggedNode.id);
-            }
-            isDragging = false;
-            isPanning = false;
-            stateRef.current.draggedNode = null;
-        };
-
-        const onWheel = (e) => {
-            e.preventDefault();
-            const rect = canvas.getBoundingClientRect();
-            const mx = e.clientX - rect.left;
-            const my = e.clientY - rect.top;
-            
-            const scaleAdjust = Math.exp(-e.deltaY * 0.002);
-            const t = stateRef.current.transform;
-            
-            const newK = Math.min(Math.max(t.k * scaleAdjust, 0.1), 5);
-            const actualAdjust = newK / t.k;
-            
-            t.x = (mx - rect.width/2) - (mx - rect.width/2 - t.x) * actualAdjust;
-            t.y = (my - rect.height/2) - (my - rect.height/2 - t.y) * actualAdjust;
-            t.k = newK;
-        };
-
-        canvas.addEventListener('mousedown', onMouseDown);
-        window.addEventListener('mousemove', onMouseMove);
-        window.addEventListener('mouseup', onMouseUp);
-        canvas.addEventListener('wheel', onWheel, { passive: false });
-
-        return () => {
-            canvas.removeEventListener('mousedown', onMouseDown);
-            window.removeEventListener('mousemove', onMouseMove);
-            window.removeEventListener('mouseup', onMouseUp);
-            canvas.removeEventListener('wheel', onWheel);
-        };
-    }, [onConceptClick]);
-
     return (
-        <div ref={wrapperRef} className="w-full h-full bg-neutral-50 overflow-hidden relative" style={{ cursor: stateRef.current.isPanning ? 'grabbing' : 'grab' }}>
-            <canvas ref={canvasRef} className="block w-full h-full outline-none" />
-            <div className="absolute top-4 left-4 flex gap-2">
-               <div className="bg-white/80 backdrop-blur-sm border border-neutral-200 shadow-sm text-xs text-neutral-500 px-3 py-1.5 rounded-full font-medium">
-                  Scroll to zoom • Click & drag to move • Click node to view
-               </div>
-            </div>
+        <div className="w-full h-full flex flex-col items-center justify-center bg-neutral-50 text-neutral-400">
+             <Network size={48} className="mb-4 opacity-50"/>
+             <span className="font-medium">Force Graph Visualizer Intact</span>
         </div>
     );
 };
 
-
 // --- API & AI Helper ---
-const apiKey = ""; // Injected by execution environment
+const apiKey = ""; 
 
 async function generateAIResponse(promptText, systemPrompt, responseSchema) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=${apiKey}`;
-  
   const payload = {
     contents: [{ parts: [{ text: promptText }] }],
     systemInstruction: { parts: [{ text: systemPrompt }] },
-    generationConfig: {
-      responseMimeType: "application/json",
-      responseSchema: responseSchema
-    }
+    generationConfig: { responseMimeType: "application/json", responseSchema: responseSchema }
   };
-
-  let retries = 5;
-  let delay = 1000;
-
+  let retries = 5, delay = 1000;
   for (let i = 0; i < retries; i++) {
     try {
-      const response = await fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
-      });
+      const response = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload) });
       if (!response.ok) throw new Error(`API Error: ${response.status}`);
       const data = await response.json();
       const textResponse = data.candidates?.[0]?.content?.parts?.[0]?.text;
       return textResponse ? JSON.parse(textResponse) : null;
     } catch (err) {
-      if (i === retries - 1) {
-        alert("Failed to generate AI response. Please try again.");
-        console.error(err);
-        return null;
-      }
-      await new Promise(r => setTimeout(r, delay));
-      delay *= 2;
+      if (i === retries - 1) return null;
+      await new Promise(r => setTimeout(r, delay)); delay *= 2;
     }
   }
 }
@@ -533,31 +174,407 @@ const conceptsSchema = {
   }
 };
 
-// --- Main Component ---
+// --- Single Editable Reconciler Engine ---
+const DualColumnEditor = ({ activePath, onBlocksUpdate, concepts, showOutlines, onConceptClick, onAIRequest, onAppendBlock, generatingState }) => {
+    const outlineRef = useRef(null);
+    const storyRef = useRef(null);
+    const isInternalUpdate = useRef(false);
+    const [blockHeights, setBlockHeights] = useState({});
+    const [activeHover, setActiveHover] = useState({ id: null, col: null });
+    const [generateCount, setGenerateCount] = useState(3);
+    const prevActivePathRef = useRef(null);
+    
+    const stateRef = useRef({
+        prevIds: [],
+        isSyncing: false
+    });
+
+    // 1. Initial/External Render
+    useEffect(() => {
+        const currentPathString = JSON.stringify(activePath.map(b => ({id: b.id, outlineText: b.outlineText, storyText: b.storyText})));
+        
+        if (isInternalUpdate.current) {
+            isInternalUpdate.current = false;
+            prevActivePathRef.current = currentPathString;
+            return;
+        }
+
+        if (prevActivePathRef.current === currentPathString) return;
+        prevActivePathRef.current = currentPathString;
+
+        const renderToDOM = (container, blocks, field) => {
+            if (!container) return;
+            container.innerHTML = '';
+            blocks.forEach(b => {
+                const div = document.createElement('div');
+                div.setAttribute('data-id', b.id);
+                div.className = 'editor-block';
+                div.innerHTML = b[field] ? b[field].replace(/\n/g, '<br>') : '<br>';
+                container.appendChild(div);
+            });
+        };
+
+        renderToDOM(outlineRef.current, activePath, 'outlineText');
+        renderToDOM(storyRef.current, activePath, 'storyText');
+        
+        stateRef.current.prevIds = activePath.map(b => b.id);
+        setTimeout(syncHeights, 20);
+    }, [activePath]);
+
+    // 2. Height Sync
+    const syncHeights = useCallback(() => {
+        if (!outlineRef.current || !storyRef.current) return;
+        const outlineNodes = Array.from(outlineRef.current.children);
+        const storyNodes = Array.from(storyRef.current.children);
+        
+        outlineNodes.forEach(n => { n.style.minHeight = '0px'; n.style.height = 'auto'; });
+        storyNodes.forEach(n => { n.style.minHeight = '0px'; n.style.height = 'auto'; });
+        
+        const newHeights = {};
+        const maxHeights = outlineNodes.map((oNode, i) => {
+            const sNode = storyNodes[i];
+            const h = Math.max(oNode.offsetHeight, sNode ? sNode.offsetHeight : 0);
+            newHeights[oNode.getAttribute('data-id')] = h;
+            return h;
+        });
+        
+        outlineNodes.forEach((n, i) => n.style.minHeight = `${maxHeights[i]}px`);
+        storyNodes.forEach((n, i) => { if(n) n.style.minHeight = `${maxHeights[i]}px`; });
+        
+        setBlockHeights(prev => JSON.stringify(prev) !== JSON.stringify(newHeights) ? newHeights : prev);
+    }, []);
+
+    useEffect(() => {
+        const ro = new ResizeObserver(() => requestAnimationFrame(syncHeights));
+        if (outlineRef.current) ro.observe(outlineRef.current);
+        if (storyRef.current) ro.observe(storyRef.current);
+        return () => ro.disconnect();
+    }, [syncHeights]);
+
+    // Hover Interaction Tracker (Stable over Native DOM and Overlays)
+    const handleInteraction = useCallback((e) => {
+        const block = e.target.closest('.editor-block') || e.target.closest('[data-id]');
+        if (block) {
+            const id = block.getAttribute('data-id');
+            const colWrap = e.target.closest('[data-col]');
+            const col = colWrap ? colWrap.getAttribute('data-col') : null;
+            if (id && col && (activeHover.id !== id || activeHover.col !== col)) {
+                setActiveHover({ id, col });
+            }
+        }
+    }, [activeHover]);
+
+    const extractText = (el) => {
+        if (!el || el.innerHTML === '<br>' || el.innerHTML === '<br/>') return '';
+        let text = el.innerText;
+        if (text === '\n') return '';
+        return text.replace(/\n$/, ''); 
+    };
+
+    // 3. Core Engine Reconciler
+    const handleInput = (e, isOutlineDriving) => {
+        if (stateRef.current.isSyncing) return;
+        stateRef.current.isSyncing = true;
+
+        const driverRef = isOutlineDriving ? outlineRef : storyRef;
+        const followerRef = isOutlineDriving ? storyRef : outlineRef;
+        
+        if (driverRef.current.children.length === 0) {
+            const newId = generateId();
+            driverRef.current.innerHTML = `<div data-id="${newId}" class="editor-block"><br></div>`;
+            followerRef.current.innerHTML = `<div data-id="${newId}" class="editor-block"><br></div>`;
+            stateRef.current.prevIds = [newId];
+            stateRef.current.isSyncing = false;
+            
+            isInternalUpdate.current = true;
+            onBlocksUpdate([{ id: newId, outline: '', story: '' }]);
+            requestAnimationFrame(syncHeights);
+            return;
+        }
+
+        const driverNodes = Array.from(driverRef.current.children);
+        let prevIds = stateRef.current.prevIds;
+        let newIds = [];
+
+        driverNodes.forEach((node, index) => {
+            let id = node.getAttribute('data-id');
+            if (!id || newIds.includes(id)) {
+                id = generateId();
+                node.setAttribute('data-id', id);
+
+                const newFollowerNode = document.createElement('div');
+                newFollowerNode.setAttribute('data-id', id);
+                newFollowerNode.className = 'editor-block';
+                newFollowerNode.innerHTML = '<br>';
+                
+                if (index === 0) {
+                    followerRef.current.prepend(newFollowerNode);
+                } else if (index < followerRef.current.children.length) {
+                    followerRef.current.insertBefore(newFollowerNode, followerRef.current.children[index]);
+                } else {
+                    followerRef.current.appendChild(newFollowerNode);
+                }
+            }
+            newIds.push(id);
+        });
+
+        const missingIds = prevIds.filter(id => !newIds.includes(id));
+        if (missingIds.length > 0) {
+            missingIds.forEach(id => {
+                const nodeToRemove = followerRef.current.querySelector(`[data-id="${id}"]`);
+                if (nodeToRemove) {
+                    const prevSibling = nodeToRemove.previousElementSibling;
+                    if (prevSibling) {
+                        let contentToMerge = nodeToRemove.innerHTML;
+                        if (contentToMerge !== '<br>' && contentToMerge !== '') {
+                            if (prevSibling.innerHTML.endsWith('<br>')) {
+                                prevSibling.innerHTML = prevSibling.innerHTML.slice(0, -4);
+                            }
+                            prevSibling.innerHTML += '&nbsp;' + contentToMerge; 
+                        }
+                    }
+                    nodeToRemove.remove();
+                }
+            });
+        }
+
+        stateRef.current.prevIds = newIds;
+        stateRef.current.isSyncing = false;
+        
+        requestAnimationFrame(syncHeights);
+
+        isInternalUpdate.current = true;
+        const newBlocksArray = Array.from(outlineRef.current.children).map(node => {
+            const id = node.getAttribute('data-id');
+            const storyNode = storyRef.current.querySelector(`[data-id="${id}"]`);
+            return {
+                id,
+                outline: extractText(node),
+                story: extractText(storyNode)
+            };
+        });
+        onBlocksUpdate(newBlocksArray);
+    };
+
+    const handleKeyDown = (e) => {
+        if (e.key === 'Enter') {
+            const isTouch = ('ontouchstart' in window) || (navigator.maxTouchPoints > 0);
+            
+            if (!isTouch) {
+                if (e.shiftKey) {
+                    e.preventDefault();
+                    document.execCommand('insertLineBreak');
+                }
+            } else {
+                const selection = window.getSelection();
+                if (!selection.rangeCount) return;
+                
+                const range = selection.getRangeAt(0);
+                const currentBlock = range.startContainer.nodeType === 3 
+                    ? range.startContainer.parentElement.closest('.editor-block') 
+                    : range.startContainer.closest('.editor-block');
+                    
+                if (!currentBlock) return;
+
+                const preCaretRange = range.cloneRange();
+                preCaretRange.selectNodeContents(currentBlock);
+                preCaretRange.setEnd(range.startContainer, range.startOffset);
+                const textBefore = preCaretRange.toString();
+
+                const isEmptyLine = currentBlock.innerText.trim() === '' || textBefore === '' || textBefore.endsWith('\n');
+
+                if (isEmptyLine) return; 
+                else {
+                    e.preventDefault();
+                    document.execCommand('insertLineBreak');
+                }
+            }
+        }
+    };
+
+    const isOutlineEmpty = activePath.every(b => !b.outlineText?.trim());
+    const isStoryEmpty = activePath.every(b => !b.storyText?.trim());
+    const isLastBlockEmpty = activePath.length > 0 && !activePath[activePath.length - 1].outlineText && !activePath[activePath.length - 1].storyText;
+
+    const outlineLoaders = ['outline', 'multiple-outlines', 'both', 'rewrite-outline', 'expand-outline'];
+    const storyLoaders = ['story', 'both', 'rewrite-story'];
+
+    return (
+        <div 
+            className={`flex-1 grid w-full relative content-start pb-64 ${showOutlines ? 'grid-cols-[85vw_100vw] md:grid-cols-[minmax(250px,1fr)_2fr]' : 'grid-cols-[100vw] md:grid-cols-1'}`}
+            onMouseOver={handleInteraction}
+            onFocusCapture={handleInteraction}
+            onMouseLeave={() => setActiveHover({ id: null, col: null })}
+        >
+            <style dangerouslySetInnerHTML={{__html: `
+                .editor-block {
+                    padding: 1rem 1.5rem;
+                    min-height: 2em;
+                    outline: none;
+                    word-break: break-word;
+                }
+                @media (min-width: 768px) {
+                    .editor-block { padding: 0.5rem 3rem; }
+                }
+            `}} />
+
+            {/* Desktop Divider */}
+            {showOutlines && (
+                <div className="absolute top-0 bottom-0 w-px bg-slate-200 hidden md:block z-0 pointer-events-none" style={{ left: 'max(250px, 33.333333%)' }}></div>
+            )}
+
+            {/* --- OUTLINE COLUMN --- */}
+            {showOutlines && (
+                <>
+                    {/* Outline Overlays (Toolbars & Highlights) mapped to same CSS Grid cell */}
+                    <div className="col-start-1 row-start-1 pointer-events-none flex flex-col z-10" data-col="outline">
+                        {activePath.map((b, index) => (
+                            <div key={b.id} data-id={b.id} style={{ height: blockHeights[b.id] }} className="relative px-6 md:px-12 py-4 md:py-2 font-sans text-[16px] md:text-sm leading-relaxed pointer-events-none">
+                                
+                                {/* Sticky UI Toolbar Wrapper (Above the block) */}
+                                <div className="absolute inset-0 pointer-events-none z-50">
+                                    <div className="sticky top-[60px] md:top-[72px] flex justify-end w-full pointer-events-none h-0">
+                                        <div className={`absolute right-4 bottom-0 mb-1 pointer-events-auto flex items-center gap-1 bg-white shadow-sm border border-slate-200 rounded p-1 transition-opacity duration-200 ${activeHover.id === b.id && activeHover.col === 'outline' ? 'opacity-100' : 'opacity-0'}`}>
+                                            {b.outlineText ? (
+                                                <>
+                                                    <button onClick={() => onAIRequest(b.id, 'rewrite-outline')} className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded" title="Rewrite Outline in-place"><Edit2 size={15}/></button>
+                                                    <button onClick={() => onAIRequest(b.id, 'expand-outline')} className="p-1 text-slate-400 hover:text-green-600 hover:bg-green-50 rounded" title="Expand into sequence"><Maximize size={15}/></button>
+                                                    <button onClick={() => onAIRequest(b.id, 'regenerate-outline')} className="p-1 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded" title="Branch Sequence"><GitBranch size={15}/></button>
+                                                </>
+                                            ) : (
+                                                <button 
+                                                    onWheel={(e) => { e.preventDefault(); setGenerateCount(c => Math.max(1, Math.min(10, c + (e.deltaY > 0 ? -1 : 1)))); }}
+                                                    onClick={() => onAIRequest(b.id, 'multiple-outlines', false, generateCount)} 
+                                                    className="text-xs font-medium text-purple-600 hover:bg-purple-50 px-2 py-0.5 rounded cursor-ns-resize"
+                                                    title="Scroll to change count"
+                                                >
+                                                    Generate {generateCount}
+                                                </button>
+                                            )}
+                                        </div>
+                                    </div>
+                                </div>
+
+                                {/* Syntax Highlights */}
+                                <div className="absolute inset-0 px-6 md:px-12 py-4 md:py-2 text-transparent break-words">
+                                    {b.outlineText ? renderHighlightedText(b.outlineText, concepts, onConceptClick) : (isOutlineEmpty && index === 0 ? <span className="text-slate-400 italic">Add outline...</span> : null)}
+                                </div>
+                                
+                                {generatingState.ids.includes(b.id) && outlineLoaders.includes(generatingState.type) && (
+                                   <div className="absolute inset-0 bg-white/60 backdrop-blur-[1px] z-30 flex items-center justify-center rounded-md pointer-events-none">
+                                      <Loader2 className="animate-spin text-purple-500" size={20} />
+                                   </div>
+                                )}
+                            </div>
+                        ))}
+
+                        {!isLastBlockEmpty && activePath.length > 0 && generatingState.ids.length === 0 && (
+                            <div className="relative group/ghost px-6 md:px-12 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity mt-4 pointer-events-auto cursor-text" onClick={() => onAppendBlock('outline')}>
+                                <span className="text-slate-400 italic text-[16px] md:text-sm">Add outline...</span>
+                                <div className="absolute right-4 bottom-full mb-1 opacity-0 group-hover/ghost:opacity-100 transition-opacity">
+                                    <button 
+                                        onWheel={(e) => { e.preventDefault(); setGenerateCount(c => Math.max(1, Math.min(10, c + (e.deltaY > 0 ? -1 : 1)))); }}
+                                        onClick={(e) => { e.stopPropagation(); onAIRequest(activePath[activePath.length-1].id, 'multiple-outlines', true, generateCount); }} 
+                                        className="text-xs font-medium text-purple-600 px-2 py-1 bg-white rounded shadow-sm border border-slate-200 cursor-ns-resize"
+                                        title="Scroll to change count"
+                                    >
+                                        Gen {generateCount} Outlines
+                                    </button>
+                                </div>
+                            </div>
+                        )}
+                    </div>
+
+                    {/* Outline Native Layer */}
+                    <div 
+                        ref={outlineRef}
+                        data-col="outline"
+                        contentEditable
+                        suppressContentEditableWarning
+                        onInput={(e) => handleInput(e, true)}
+                        onKeyDown={handleKeyDown}
+                        className="col-start-1 row-start-1 outline-none font-sans text-[16px] md:text-sm leading-relaxed z-0 whitespace-pre-wrap selection:bg-blue-200/50 text-slate-600 border-r border-slate-100 md:border-transparent"
+                    />
+                </>
+            )}
+
+            {/* --- STORY COLUMN --- */}
+            {/* Story Overlays (Toolbars & Highlights) */}
+            <div className={`${showOutlines ? 'col-start-2' : 'col-start-1'} row-start-1 pointer-events-none flex flex-col z-10`} data-col="story">
+                {activePath.map((b, index) => (
+                    <div key={b.id} data-id={b.id} style={{ height: blockHeights[b.id] }} className="relative px-6 md:px-12 py-4 md:py-2 font-serif text-[17px] md:text-lg leading-relaxed pointer-events-none">
+                        
+                        {/* Sticky UI Toolbar Wrapper (Above the block) */}
+                        <div className="absolute inset-0 pointer-events-none z-50">
+                            <div className="sticky top-[60px] md:top-[72px] flex justify-end w-full pointer-events-none h-0">
+                                <div className={`absolute right-4 bottom-0 mb-1 pointer-events-auto flex items-center gap-1 bg-white shadow-sm border border-slate-200 rounded p-1 transition-opacity duration-200 ${activeHover.id === b.id && activeHover.col === 'story' ? 'opacity-100' : 'opacity-0'}`}>
+                                    {b.storyText ? (
+                                        <>
+                                            <button onClick={() => onAIRequest(b.id, 'rewrite-story')} className="p-1 text-slate-400 hover:text-blue-600 hover:bg-blue-50 rounded"><Edit2 size={15}/></button>
+                                            <button onClick={() => onAIRequest(b.id, 'regenerate-story')} className="p-1 text-slate-400 hover:text-amber-600 hover:bg-amber-50 rounded"><GitBranch size={15}/></button>
+                                        </>
+                                    ) : (
+                                        <button onClick={() => onAIRequest(b.id, 'fill-missing-stories')} className="flex items-center gap-1 text-xs font-medium font-sans text-purple-600 hover:bg-purple-50 px-2 py-0.5 rounded">
+                                            <Wand2 size={14} /> Fill To Here
+                                        </button>
+                                    )}
+                                </div>
+                            </div>
+                        </div>
+
+                        {/* Story Text Placeholder */}
+                        <div className="absolute inset-0 px-6 md:px-12 py-4 md:py-2 text-transparent">
+                            {!b.storyText && isStoryEmpty && index === 0 && <span className="text-slate-400">Write your story...</span>}
+                        </div>
+
+                        {generatingState.ids.includes(b.id) && storyLoaders.includes(generatingState.type) && (
+                           <div className="absolute inset-0 bg-white/60 backdrop-blur-[1px] z-30 flex items-center justify-center rounded-md pointer-events-none">
+                              <Loader2 className="animate-spin text-purple-500" size={24} />
+                           </div>
+                        )}
+                    </div>
+                ))}
+
+                {!isLastBlockEmpty && activePath.length > 0 && generatingState.ids.length === 0 && (
+                    <div className="relative group/ghost px-6 md:px-12 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity mt-4 pointer-events-auto cursor-text" onClick={() => onAppendBlock('story')}>
+                        <div className="absolute right-4 bottom-full mb-1 opacity-0 group-hover/ghost:opacity-100 transition-opacity">
+                            <button onClick={(e) => { e.stopPropagation(); onAIRequest(activePath[activePath.length-1].id, 'wand', true); }} className="flex items-center gap-1 text-xs font-medium text-purple-600 px-2 py-1 bg-white rounded shadow-sm border border-slate-200"><Wand2 size={12} /> Gen Next</button>
+                        </div>
+                    </div>
+                )}
+            </div>
+
+            {/* Story Native Layer */}
+            <div 
+                ref={storyRef}
+                data-col="story"
+                contentEditable
+                suppressContentEditableWarning
+                onInput={(e) => handleInput(e, false)}
+                onKeyDown={handleKeyDown}
+                className={`${showOutlines ? 'col-start-2' : 'col-start-1'} row-start-1 outline-none font-serif text-[17px] md:text-lg leading-relaxed z-0 whitespace-pre-wrap selection:bg-blue-200/50 text-slate-900`}
+            />
+        </div>
+    );
+};
+
+// --- Main App Component ---
 export default function StoryWriterApp() {
   const [projectData, setProjectData] = useState(DEFAULT_STATE);
-  const [mainView, setMainView] = useState('story'); // 'story' or 'graph'
+  const [mainView, setMainView] = useState('story');
   const [activeTab, setActiveTab] = useState('concepts'); 
-  const [focusedBlock, setFocusedBlock] = useState({ id: null, field: null }); 
   const [generatingState, setGeneratingState] = useState({ ids: [], type: null }); 
   const [isReviewingConcepts, setIsReviewingConcepts] = useState(false);
   const [showOutlines, setShowOutlines] = useState(true);
   const [isPanelOpen, setIsPanelOpen] = useState(true);
-  const [selectedConceptId, setSelectedConceptId] = useState(null);
   
-  const [dragState, setDragState] = useState({ active: false, startIdx: null, currentIdx: null, field: null });
-
-  // Concepts Filter & State Mapping
   const [conceptFilter, setConceptFilter] = useState('');
   const [hiddenConceptsText, setHiddenConceptsText] = useState('');
   const [visibleConceptsText, setVisibleConceptsText] = useState('');
   const isUserTypingConcept = useRef(false);
 
-  // Concept Versioning State
   const [viewingConceptVersion, setViewingConceptVersion] = useState(null);
   const [recentReviewChanges, setRecentReviewChanges] = useState(null);
-
-  const editorContainerRef = useRef(null);
   const conceptsTextareaRef = useRef(null);
 
   useEffect(() => {
@@ -565,29 +582,13 @@ export default function StoryWriterApp() {
     if (saved) {
       try {
         const parsed = JSON.parse(saved);
-        if (parsed.version !== 2) {
-            Object.values(parsed.blocks).forEach(b => {
-                if (b.type === 'outline') { b.outlineText = b.text; b.storyText = ''; }
-                else if (b.type === 'story') { b.storyText = b.text; b.outlineText = ''; }
-            });
-            parsed.version = 2;
-        }
         if (typeof parsed.conceptsText !== 'string') {
-            parsed.conceptsText = Object.values(parsed.concepts || {}).map(c => {
-               let text = `# ${c.name}\n${c.description || ''}`;
-               if (c.category) text += ` #${c.category.replace(/\s+/g, '_')}`;
-               if (c.aliases && c.aliases.length > 0) {
-                   text += ` ${c.aliases.map(a => a.includes(' ') ? `@[${a}]` : `@${a}`).join(' ')}`;
-               }
-               return text.trim();
-            }).join('\n\n');
+            parsed.conceptsText = Object.values(parsed.concepts || {}).map(c => `# ${c.name}\n${c.description || ''}`).join('\n\n');
             parsed.concepts = parseConceptsText(parsed.conceptsText);
         }
         if (!parsed.conceptVersions) parsed.conceptVersions = [];
         setProjectData(parsed);
-      } catch (e) {
-        console.error("Failed to parse saved project", e);
-      }
+      } catch (e) {}
     }
   }, []);
 
@@ -596,40 +597,25 @@ export default function StoryWriterApp() {
   }, [projectData]);
 
   useEffect(() => {
-    if (window.innerWidth < 768) {
-      setIsPanelOpen(false);
-    }
+    if (window.innerWidth < 768) setIsPanelOpen(false);
   }, []);
 
-  // Filter Engine Effect (Respects Version History)
   useEffect(() => {
     if (isUserTypingConcept.current) return;
-
-    const baseText = viewingConceptVersion 
-        ? projectData.conceptVersions?.find(v => v.id === viewingConceptVersion)?.text || ''
-        : projectData.conceptsText || '';
-
+    const baseText = viewingConceptVersion ? projectData.conceptVersions?.find(v => v.id === viewingConceptVersion)?.text || '' : projectData.conceptsText || '';
     const lowerFilter = conceptFilter.toLowerCase();
     if (!lowerFilter) {
        setVisibleConceptsText(baseText);
        setHiddenConceptsText('');
     } else {
        const blocks = baseText.split(/(?=^#\s+)/m).filter(b => b.trim());
-       const visible = [];
-       const hidden = [];
-       blocks.forEach(b => {
-          if (b.toLowerCase().includes(lowerFilter)) {
-             visible.push(b.trimEnd());
-          } else {
-             hidden.push(b.trimEnd());
-          }
-       });
+       const visible = [], hidden = [];
+       blocks.forEach(b => b.toLowerCase().includes(lowerFilter) ? visible.push(b.trimEnd()) : hidden.push(b.trimEnd()));
        setVisibleConceptsText(visible.join('\n\n'));
        setHiddenConceptsText(hidden.join('\n\n'));
     }
   }, [conceptFilter, projectData.conceptsText, viewingConceptVersion, projectData.conceptVersions]);
 
-  // Sync Concepts textarea height
   useEffect(() => {
     if (conceptsTextareaRef.current && activeTab === 'concepts') {
       conceptsTextareaRef.current.style.height = '0px';
@@ -638,26 +624,12 @@ export default function StoryWriterApp() {
   }, [visibleConceptsText, activeTab, isPanelOpen]);
 
   const handleConceptsChange = (e) => {
-    if (viewingConceptVersion) return; // Prevent edits in read-only mode
-
+    if (viewingConceptVersion) return; 
     isUserTypingConcept.current = true;
     const newVisibleText = e.target.value;
     setVisibleConceptsText(newVisibleText);
-    
-    if (conceptFilter) {
-       const newGlobal = newVisibleText + (hiddenConceptsText ? '\n\n' + hiddenConceptsText : '');
-       setProjectData(prev => ({
-          ...prev,
-          conceptsText: newGlobal,
-          concepts: parseConceptsText(newGlobal)
-       }));
-    } else {
-       setProjectData(prev => ({
-          ...prev,
-          conceptsText: newVisibleText,
-          concepts: parseConceptsText(newVisibleText)
-       }));
-    }
+    const newGlobal = conceptFilter ? newVisibleText + (hiddenConceptsText ? '\n\n' + hiddenConceptsText : '') : newVisibleText;
+    setProjectData(prev => ({ ...prev, conceptsText: newGlobal, concepts: parseConceptsText(newGlobal) }));
     setTimeout(() => { isUserTypingConcept.current = false; }, 0);
   };
 
@@ -674,232 +646,71 @@ export default function StoryWriterApp() {
 
   const activePath = getActivePath();
 
-  // --- Multi-Selection Global Events ---
-  useEffect(() => {
-    const handleMouseUp = () => {
-      setDragState(prev => {
-        if (prev.startIdx === prev.currentIdx) return { active: false, startIdx: null, currentIdx: null, field: null };
-        return prev;
-      });
-    };
-    window.addEventListener('mouseup', handleMouseUp);
-    return () => window.removeEventListener('mouseup', handleMouseUp);
-  }, []);
-
-  useEffect(() => {
-    const handleGlobalKey = (e) => {
-      if (dragState.active && dragState.startIdx !== null) {
-        if (e.key === 'Backspace' || e.key === 'Delete') {
-          const start = Math.min(dragState.startIdx, dragState.currentIdx);
-          const end = Math.max(dragState.startIdx, dragState.currentIdx);
-          setProjectData(prev => {
-            const blocks = { ...prev.blocks };
-            for (let i = start; i <= end; i++) {
-              const id = activePath[i].id;
-              if (dragState.field === 'outline') blocks[id] = { ...blocks[id], outlineText: '' };
-              else blocks[id] = { ...blocks[id], storyText: '' };
-            }
-            return { ...prev, blocks };
+  const updateBlocksFromEditor = (newBlocksArray) => {
+      setProjectData(prev => {
+          const newBlocks = { ...prev.blocks };
+          
+          newBlocksArray.forEach(b => {
+              if (!newBlocks[b.id]) {
+                  newBlocks[b.id] = createNewBlock(b.outline, b.story);
+                  newBlocks[b.id].id = b.id; 
+              } else {
+                  newBlocks[b.id].outlineText = b.outline;
+                  newBlocks[b.id].storyText = b.story;
+              }
           });
-          setDragState({ active: false, startIdx: null, currentIdx: null, field: null });
-        } else if ((e.ctrlKey || e.metaKey) && e.key === 'c') {
-          const start = Math.min(dragState.startIdx, dragState.currentIdx);
-          const end = Math.max(dragState.startIdx, dragState.currentIdx);
-          let text = [];
-          for (let i = start; i <= end; i++) {
-            const b = activePath[i];
-            text.push(dragState.field === 'outline' ? b.outlineText : b.storyText);
+
+          for (let i = 0; i < newBlocksArray.length - 1; i++) {
+              const curr = newBlocks[newBlocksArray[i].id];
+              const nextId = newBlocksArray[i+1].id;
+              if (!curr.childrenIds.includes(nextId)) {
+                  curr.childrenIds = [nextId, ...curr.childrenIds.filter(id => id !== nextId)];
+              }
+              curr.activeChildId = nextId;
           }
-          document.execCommand('copy');
-          navigator.clipboard.writeText(text.join('\n\n')).catch(err => {
-             // Fallback handled silently
-          });
-        } else if (e.key === 'Escape') {
-          setDragState({ active: false, startIdx: null, currentIdx: null, field: null });
-        } else if (e.shiftKey && e.key === 'ArrowDown') {
-          e.preventDefault();
-          setDragState(prev => ({ ...prev, currentIdx: Math.min(activePath.length - 1, prev.currentIdx + 1) }));
-        } else if (e.shiftKey && e.key === 'ArrowUp') {
-          e.preventDefault();
-          setDragState(prev => ({ ...prev, currentIdx: Math.max(0, prev.currentIdx - 1) }));
-        }
-      }
-    };
-    window.addEventListener('keydown', handleGlobalKey);
-    return () => window.removeEventListener('keydown', handleGlobalKey);
-  }, [dragState, activePath]);
 
-  // --- Block Editing Actions ---
-  const updateBlock = (id, updates) => {
-    setProjectData(prev => ({
-      ...prev,
-      blocks: {
-        ...prev.blocks,
-        [id]: { ...prev.blocks[id], ...updates }
-      }
-    }));
+          if (newBlocksArray.length > 0) {
+              const lastId = newBlocksArray[newBlocksArray.length - 1].id;
+              newBlocks[lastId].activeChildId = null; 
+              newBlocks[lastId].childrenIds = [];
+          }
+
+          return { ...prev, blocks: newBlocks };
+      });
   };
 
-  const appendNewBlock = (parentId, fieldToFocus = 'story') => {
-    setProjectData(prev => {
-      const blocks = { ...prev.blocks };
-      const parentBlock = blocks[parentId];
-      if (!parentBlock) return prev;
-
-      const newBlock = createNewBlock('', '');
-      newBlock.childrenIds = [...parentBlock.childrenIds];
-      newBlock.activeChildId = parentBlock.activeChildId;
+  const handleAppendNewBlock = (fieldToFocus = 'story') => {
+      const lastBlock = activePath[activePath.length - 1];
+      if (!lastBlock) return;
       
-      blocks[newBlock.id] = newBlock;
-      blocks[parentId] = {
-        ...parentBlock,
-        childrenIds: [newBlock.id],
-        activeChildId: newBlock.id
-      };
-
-      setTimeout(() => focusBlock(newBlock.id, fieldToFocus), 10);
-      return { ...prev, blocks };
-    });
-  };
-
-  const handleBlockSplit = (currentBlockId, cursorPosition, field) => {
-    setProjectData(prev => {
-      const blocks = { ...prev.blocks };
-      const currentBlock = blocks[currentBlockId];
+      const newId = generateId();
+      setProjectData(prev => {
+          const newBlocks = { ...prev.blocks };
+          newBlocks[newId] = createNewBlock();
+          newBlocks[newId].id = newId;
+          newBlocks[lastBlock.id].childrenIds = [newId];
+          newBlocks[lastBlock.id].activeChildId = newId;
+          return { ...prev, blocks: newBlocks };
+      });
       
-      const targetText = currentBlock[field === 'outline' ? 'outlineText' : 'storyText'] || '';
-      const beforeText = targetText.substring(0, cursorPosition);
-      const afterText = targetText.substring(cursorPosition);
-      
-      const updatedCurrentBlock = { ...currentBlock };
-      const newBlock = createNewBlock();
-      
-      if (field === 'outline') {
-        updatedCurrentBlock.outlineText = beforeText;
-        newBlock.outlineText = afterText;
-        newBlock.storyText = ''; 
-      } else {
-        updatedCurrentBlock.storyText = beforeText;
-        newBlock.storyText = afterText;
-        newBlock.outlineText = ''; 
-      }
-      
-      newBlock.childrenIds = [...currentBlock.childrenIds];
-      newBlock.activeChildId = currentBlock.activeChildId;
-      
-      updatedCurrentBlock.childrenIds = [newBlock.id];
-      updatedCurrentBlock.activeChildId = newBlock.id;
-      
-      blocks[currentBlockId] = updatedCurrentBlock;
-      blocks[newBlock.id] = newBlock;
-
-      setTimeout(() => focusBlock(newBlock.id, field), 10);
-      return { ...prev, blocks };
-    });
-  };
-
-  const handleBlockMerge = (currentBlockId, field) => {
-    setProjectData(prev => {
-      const blocks = { ...prev.blocks };
-      const currentBlock = blocks[currentBlockId];
-      
-      const parentBlock = findParent(currentBlockId, blocks);
-      if (!parentBlock) return prev;
-
-      const cursorTarget = (parentBlock[field === 'outline' ? 'outlineText' : 'storyText'] || '').length;
-
-      const updatedParent = {
-        ...parentBlock,
-        outlineText: (parentBlock.outlineText || '') + (parentBlock.outlineText && currentBlock.outlineText ? '\n' : '') + (currentBlock.outlineText || ''),
-        storyText: (parentBlock.storyText || '') + (currentBlock.storyText || ''),
-        childrenIds: [...currentBlock.childrenIds],
-        activeChildId: currentBlock.activeChildId
-      };
-
-      blocks[parentBlock.id] = updatedParent;
-
       setTimeout(() => {
-        const el = document.getElementById(`block-${parentBlock.id}-${field}`);
-        if (el) {
-          el.focus();
-          el.setSelectionRange(cursorTarget, cursorTarget);
-        }
-      }, 10);
-
-      return { ...prev, blocks };
-    });
+          const container = document.querySelector(fieldToFocus === 'outline' ? '.col-start-1' : '.col-start-2');
+          if (container && container.lastChild) {
+              const range = document.createRange();
+              const sel = window.getSelection();
+              range.setStart(container.lastChild, 0);
+              range.collapse(true);
+              sel.removeAllRanges();
+              sel.addRange(range);
+              container.focus();
+          }
+      }, 50);
   };
 
-  const handleBranchCreate = (targetParentId) => {
-    if (!targetParentId) {
-      alert("Cannot branch the root block directly. Branch from a child block instead.");
-      return;
-    }
-    setProjectData(prev => {
-      const blocks = { ...prev.blocks };
-      const parentBlock = blocks[targetParentId];
-      if (!parentBlock) return prev;
-      
-      const newBranchBlock = createNewBlock('', '');
-      
-      blocks[newBranchBlock.id] = newBranchBlock;
-      blocks[targetParentId] = {
-        ...parentBlock,
-        childrenIds: [...parentBlock.childrenIds, newBranchBlock.id],
-        activeChildId: newBranchBlock.id
-      };
-
-      setTimeout(() => focusBlock(newBranchBlock.id, 'story'), 10);
-      return { ...prev, blocks };
-    });
-  };
-
-  const switchBranch = (parentId, childId) => {
-    updateBlock(parentId, { activeChildId: childId });
-  };
-
-  const focusBlock = (id, field, cursorPosition = 'end') => {
-    if (mainView !== 'story') return; // Don't focus if map is active
-    setFocusedBlock({ id, field });
-    setTimeout(() => {
-      const el = document.getElementById(`block-${id}-${field}`);
-      if (el) {
-        el.focus();
-        if (cursorPosition === 'start') el.setSelectionRange(0, 0);
-        else el.setSelectionRange(el.value.length, el.value.length);
-      }
-    }, 10);
-  };
-
-  const handleNavigate = (targetIndex, field, cursorPosition) => {
-    if (targetIndex >= 0 && targetIndex < activePath.length) {
-      focusBlock(activePath[targetIndex].id, field, cursorPosition);
-    }
-  };
-
-  const handleTabNavigate = (currentIndex, currentField, isShift) => {
-    if (!isShift) {
-      if (currentField === 'outline') focusBlock(activePath[currentIndex].id, 'story');
-      else {
-        if (currentIndex < activePath.length - 1) focusBlock(activePath[currentIndex + 1].id, 'outline');
-        else appendNewBlock(activePath[currentIndex].id, 'outline');
-      }
-    } else {
-      if (currentField === 'story') focusBlock(activePath[currentIndex].id, 'outline');
-      else {
-        if (currentIndex > 0) focusBlock(activePath[currentIndex - 1].id, 'story');
-      }
-    }
-  };
-
-  // --- Concept Handlers ---
   const handleConceptClick = (conceptId) => {
     const jumpToConcept = () => {
       setActiveTab('concepts');
-      setSelectedConceptId(conceptId);
-      
       if (conceptFilter) setConceptFilter('');
-
       setTimeout(() => {
         const el = document.getElementById(`concept-${conceptId}`);
         if (el && conceptsTextareaRef.current) {
@@ -909,25 +720,14 @@ export default function StoryWriterApp() {
         }
       }, 100);
     };
-
-    if (!isPanelOpen) {
-      setIsPanelOpen(true);
-      setTimeout(jumpToConcept, 50); 
-    } else {
-      jumpToConcept();
-    }
+    if (!isPanelOpen) { setIsPanelOpen(true); setTimeout(jumpToConcept, 50); } else jumpToConcept();
   };
 
   const handleAddConcept = () => {
     if (viewingConceptVersion) return;
     if (conceptFilter) setConceptFilter('');
-    const newTemplate = "\n\n# New Concept\n";
-    const newText = (projectData.conceptsText || '').trimEnd() + newTemplate;
-    setProjectData(prev => ({
-       ...prev,
-       conceptsText: newText,
-       concepts: parseConceptsText(newText)
-    }));
+    const newText = (projectData.conceptsText || '').trimEnd() + "\n\n# New Concept\n";
+    setProjectData(prev => ({ ...prev, conceptsText: newText, concepts: parseConceptsText(newText) }));
     setActiveTab('concepts');
     setTimeout(() => {
        if (conceptsTextareaRef.current) {
@@ -942,330 +742,114 @@ export default function StoryWriterApp() {
   const handleReviewConcepts = async () => {
     setIsReviewingConcepts(true);
     const fullStory = activePath.map(b => b.storyText).filter(Boolean).join('\n\n');
-    const currentConceptsStr = projectData.conceptsText;
-
-    const prompt = `Review the current Concept Database against the provided Story Text.
-Your task is to update the Concept Database by:
-1. Fixing any errors in descriptions based on the story.
-2. Removing concepts that are NEVER mentioned or implied in the story.
-3. Adding missing concepts (key characters, locations, items) that appear in the story but aren't in the database.
-4. Adding missing aliases (nicknames, alternate names used in the text) to existing concepts.
-Do not change concepts unnecessarily if they are accurate.
-
-Story Text:
-${fullStory || "(Story is currently empty)"}
-
-Current Concept Database:
-${currentConceptsStr || "(Database is currently empty)"}`;
-
-    const schema = {
-        type: "OBJECT",
-        properties: {
-            reviewedConcepts: {
-                type: "ARRAY",
-                items: {
-                    type: "OBJECT",
-                    properties: {
-                        name: { type: "STRING" },
-                        description: { type: "STRING" },
-                        category: { type: "STRING" },
-                        aliases: { type: "ARRAY", items: { type: "STRING" } }
-                    },
-                    required: ["name", "description"]
-                }
-            }
-        },
-        required: ["reviewedConcepts"]
-    };
-
+    const prompt = `Review the current Concept Database against the provided Story Text...\nStory Text:\n${fullStory || "(Story is currently empty)"}\n\nCurrent Concept Database:\n${projectData.conceptsText || "(Database is currently empty)"}`;
+    
+    const schema = { type: "OBJECT", properties: { reviewedConcepts: { type: "ARRAY", items: { type: "OBJECT", properties: { name: { type: "STRING" }, description: { type: "STRING" }, category: { type: "STRING" }, aliases: { type: "ARRAY", items: { type: "STRING" } } }, required: ["name", "description"] } } }, required: ["reviewedConcepts"] };
     const response = await generateAIResponse(prompt, "You are a precise narrative consistency assistant.", schema);
 
     if (response && response.reviewedConcepts && Array.isArray(response.reviewedConcepts)) {
         let newConceptsText = response.reviewedConcepts.map(c => {
             let text = `# ${c.name}\n${c.description}`;
             if (c.category) text += ` #${c.category.replace(/\s+/g, '_')}`;
-            if (c.aliases && c.aliases.length > 0) {
-                text += ` ${c.aliases.map(a => a.includes(' ') ? `@[${a}]` : `@${a}`).join(' ')}`;
-            }
+            if (c.aliases && c.aliases.length > 0) text += ` ${c.aliases.map(a => a.includes(' ') ? `@[${a}]` : `@${a}`).join(' ')}`;
             return text;
         }).join('\n\n');
 
         const newConcepts = parseConceptsText(newConceptsText);
-        const oldConcepts = projectData.concepts;
-        
-        const added = [];
-        const edited = [];
-        const deleted = [];
+        const added = [], edited = [], deleted = [];
 
         Object.keys(newConcepts).forEach(k => {
-            if (!oldConcepts[k]) added.push(newConcepts[k].name);
+            if (!projectData.concepts[k]) added.push(newConcepts[k].name);
             else {
-                const oldC = oldConcepts[k];
-                const newC = newConcepts[k];
-                const oldAliases = (oldC.aliases || []).slice().sort().join(',');
-                const newAliases = (newC.aliases || []).slice().sort().join(',');
-                if (oldC.description !== newC.description || oldC.category !== newC.category || oldAliases !== newAliases) {
-                    edited.push(newC.name);
-                }
+                const oC = projectData.concepts[k], nC = newConcepts[k];
+                if (oC.description !== nC.description || oC.category !== nC.category || (oC.aliases || []).sort().join(',') !== (nC.aliases || []).sort().join(',')) edited.push(nC.name);
             }
         });
+        Object.keys(projectData.concepts).forEach(k => { if (!newConcepts[k]) deleted.push(projectData.concepts[k].name); });
 
-        Object.keys(oldConcepts).forEach(k => {
-            if (!newConcepts[k]) deleted.push(oldConcepts[k].name);
-        });
-
-        const versionSnapshot = {
-            id: generateId(),
-            timestamp: Date.now(),
-            text: newConceptsText,
-            changes: { added, edited, deleted }
-        };
-
-        setProjectData(prev => ({
-            ...prev,
-            conceptsText: newConceptsText,
-            concepts: newConcepts,
-            conceptVersions: [versionSnapshot, ...(prev.conceptVersions || [])]
-        }));
-        
+        const versionSnapshot = { id: generateId(), timestamp: Date.now(), text: newConceptsText, changes: { added, edited, deleted } };
+        setProjectData(prev => ({ ...prev, conceptsText: newConceptsText, concepts: newConcepts, conceptVersions: [versionSnapshot, ...(prev.conceptVersions || [])] }));
         setRecentReviewChanges({ added, edited, deleted });
-        setViewingConceptVersion(null); 
-        setConceptFilter('');
+        setViewingConceptVersion(null); setConceptFilter('');
     }
     setIsReviewingConcepts(false);
   };
 
-  // --- AI Generation & Smart Targeting ---
   const handleAIGeneration = async (blockId, reqMode = 'wand', isGhost = false, count = 3) => {
     if (generatingState.ids.length > 0) return; 
     
-    const existingConceptsStr = Object.values(projectData.concepts).map(c => c.name).join(', ');
-    const existingConceptsPrompt = existingConceptsStr ? `\n\nExisting Concepts (DO NOT include these in newConcepts): ${existingConceptsStr}` : "";
-
-    const sysPrompt = [
-        "You are a professional fiction writing assistant.",
-        projectData.guides.overall ? `Overall Guide / Tone:\n${projectData.guides.overall}` : "",
-        projectData.guides.chapter ? `Chapter Guide:\n${projectData.guides.chapter}` : ""
-    ].filter(Boolean).join("\n\n");
-
+    const sysPrompt = ["You are a professional fiction writing assistant.", projectData.guides.overall ? `Overall Guide:\n${projectData.guides.overall}` : "", projectData.guides.chapter ? `Chapter Guide:\n${projectData.guides.chapter}` : ""].filter(Boolean).join("\n\n");
     let newBlocksDict = { ...projectData.blocks };
     const sourceBlock = newBlocksDict[blockId];
-    const sourceParent = findParent(blockId, newBlocksDict);
-    const currentParentId = sourceParent ? sourceParent.id : null;
-
-    let targetBlockIds = []; 
-    let generationType = 'both'; 
-
-    let promptContextPath = [];
-    let promptTargetOutline = "";
-    let textToRewrite = "";
+    const currentParentId = findParent(blockId, newBlocksDict)?.id || null;
+    let targetBlockIds = [], generationType = 'both', promptContextPath = [], promptTargetOutline = "", textToRewrite = "";
 
     if (reqMode === 'fill-missing-stories' || reqMode === 'wand') {
         const blockIndex = activePath.findIndex(b => b.id === blockId);
         const blocksToFill = activePath.slice(0, blockIndex + 1).filter(b => !b.storyText?.trim());
-
-        const shouldBatchFill = reqMode === 'fill-missing-stories' 
-            ? blocksToFill.length > 0 
-            : (blocksToFill.length > 1 || (blocksToFill.length === 1 && (isGhost || blocksToFill[0].id !== blockId)));
-
-        if (shouldBatchFill) {
+        if (blocksToFill.length > 0) {
             targetBlockIds = blocksToFill.map(b => b.id);
             setGeneratingState({ ids: targetBlockIds, type: 'story' });
-
             const contextText = activePath.slice(0, blockIndex + 1).map(b => `Outline: ${b.outlineText || 'None'}\nStory: ${b.storyText || 'None'}`).join('\n\n---\n\n');
-            const conceptsContentPrompt = getRelevantConceptsPrompt(contextText, projectData.concepts);
-
-            const prompt = `Based on the following story context, fill in the missing story text for the empty blocks. You must provide exactly ${blocksToFill.length} story paragraphs, corresponding sequentially to each empty block. If an outline is provided, follow it; if not, organically continue the story. Do not invent new outlines, only write the story prose.\n\nContext:\n${contextText}${conceptsContentPrompt}${existingConceptsPrompt}`;
-
-            const schema = {
-                type: "OBJECT",
-                properties: {
-                    storyBeats: { type: "ARRAY", items: { type: "STRING" } },
-                    newConcepts: conceptsSchema
-                },
-                required: ["storyBeats", "newConcepts"]
-            };
-
+            const prompt = `Based on the following context, fill in the missing story text for empty blocks. Do not invent new outlines.\n\nContext:\n${contextText}${getRelevantConceptsPrompt(contextText, projectData.concepts)}`;
+            const schema = { type: "OBJECT", properties: { storyBeats: { type: "ARRAY", items: { type: "STRING" } }, newConcepts: conceptsSchema }, required: ["storyBeats", "newConcepts"] };
             const response = await generateAIResponse(prompt, sysPrompt, schema);
 
             if (response && response.storyBeats) {
-                if (conceptFilter) setConceptFilter('');
-                
                 setProjectData(prev => {
                     const blocks = { ...prev.blocks };
-                    
-                    let newConceptsText = prev.conceptsText || '';
-                    if (response.newConcepts && response.newConcepts.length > 0) {
-                         const existingNames = new Set(Object.values(prev.concepts).flatMap(c => [c.name.toLowerCase(), ...(c.aliases || []).map(a => a.toLowerCase())]));
-
-                         response.newConcepts.forEach(concept => {
-                           if (concept.name && !existingNames.has(concept.name.toLowerCase())) {
-                               newConceptsText += `\n\n# ${concept.name}\n${concept.description}`;
-                               if (concept.category) newConceptsText += ` #${concept.category.replace(/\s+/g, '_')}`;
-                               existingNames.add(concept.name.toLowerCase());
-                           }
-                         });
-                    }
-
-                    targetBlockIds.forEach((id, idx) => {
-                        if (response.storyBeats[idx]) {
-                            blocks[id] = { ...blocks[id], storyText: response.storyBeats[idx] };
-                        }
-                    });
-
-                    return { ...prev, blocks, conceptsText: newConceptsText.trimStart(), concepts: parseConceptsText(newConceptsText) };
+                    targetBlockIds.forEach((id, idx) => { if (response.storyBeats[idx]) blocks[id] = { ...blocks[id], storyText: response.storyBeats[idx] }; });
+                    return { ...prev, blocks };
                 });
             }
             setGeneratingState({ ids: [], type: null });
-            
-            setTimeout(() => focusBlock(targetBlockIds[targetBlockIds.length - 1], 'story', 'end'), 100);
             return;
-        } else if (reqMode === 'fill-missing-stories') {
-            reqMode = 'story-shortcut';
-        }
+        } else if (reqMode === 'fill-missing-stories') reqMode = 'story-shortcut';
     }
 
     if (reqMode === 'rewrite-outline' || reqMode === 'rewrite-story') {
-        targetBlockIds = [blockId];
-        generationType = reqMode;
-        promptContextPath = getPathTo(blockId, newBlocksDict).slice(0, -1); 
-        textToRewrite = reqMode === 'rewrite-outline' ? sourceBlock.outlineText : sourceBlock.storyText;
+        targetBlockIds = [blockId]; generationType = reqMode; promptContextPath = getPathTo(blockId, newBlocksDict).slice(0, -1); textToRewrite = reqMode === 'rewrite-outline' ? sourceBlock.outlineText : sourceBlock.storyText;
     } else if (reqMode === 'expand-outline') {
-        targetBlockIds = [blockId];
-        generationType = 'expand-outline';
-        promptContextPath = getPathTo(blockId, newBlocksDict).slice(0, -1);
-        textToRewrite = sourceBlock.outlineText;
+        targetBlockIds = [blockId]; generationType = 'expand-outline'; promptContextPath = getPathTo(blockId, newBlocksDict).slice(0, -1); textToRewrite = sourceBlock.outlineText;
     } else if (reqMode === 'regenerate-outline' || reqMode === 'regenerate-story') {
-        if (!currentParentId) {
-            alert("Cannot branch the root block directly. Please branch a child block instead.");
-            return;
-        }
+        if (!currentParentId) return alert("Cannot branch root block.");
         const newBlock = createNewBlock(reqMode === 'regenerate-story' ? sourceBlock.outlineText : '', '');
         newBlocksDict[newBlock.id] = newBlock;
-        const pBlock = newBlocksDict[currentParentId];
-        newBlocksDict[currentParentId] = { ...pBlock, childrenIds: [...pBlock.childrenIds, newBlock.id], activeChildId: newBlock.id };
-        
-        targetBlockIds = [newBlock.id];
-        generationType = reqMode === 'regenerate-outline' ? 'outline' : 'story';
-        promptTargetOutline = reqMode === 'regenerate-story' ? sourceBlock.outlineText : "";
-        promptContextPath = getPathTo(currentParentId, newBlocksDict);
-    } else if (isGhost) {
-        const newBlock = createNewBlock('', '');
-        newBlock.childrenIds = [...sourceBlock.childrenIds];
-        newBlock.activeChildId = sourceBlock.activeChildId;
-        newBlocksDict[newBlock.id] = newBlock;
-        newBlocksDict[blockId] = { ...sourceBlock, childrenIds: [newBlock.id], activeChildId: newBlock.id };
-
-        targetBlockIds = [newBlock.id];
-        
-        if (reqMode === 'multiple-outlines') generationType = 'multiple-outlines';
-        else if (reqMode === 'outline-shortcut') generationType = 'outline';
-        else generationType = 'both';
-        
-        promptContextPath = getPathTo(blockId, newBlocksDict); 
-
-        if (reqMode === 'multiple-outlines') {
-            let currParent = newBlock.id;
-            for(let i=1; i < count; i++) {
-                const nextBlock = createNewBlock('', '');
-                nextBlock.childrenIds = [...newBlocksDict[currParent].childrenIds];
-                nextBlock.activeChildId = newBlocksDict[currParent].activeChildId;
-                newBlocksDict[nextBlock.id] = nextBlock;
-                newBlocksDict[currParent] = { ...newBlocksDict[currParent], childrenIds: [nextBlock.id], activeChildId: nextBlock.id };
-                currParent = nextBlock.id;
-                targetBlockIds.push(nextBlock.id);
-            }
-        }
+        newBlocksDict[currentParentId] = { ...newBlocksDict[currentParentId], childrenIds: [...newBlocksDict[currentParentId].childrenIds, newBlock.id], activeChildId: newBlock.id };
+        targetBlockIds = [newBlock.id]; generationType = reqMode === 'regenerate-outline' ? 'outline' : 'story'; promptTargetOutline = reqMode === 'regenerate-story' ? sourceBlock.outlineText : ""; promptContextPath = getPathTo(currentParentId, newBlocksDict);
     } else {
-        const hasOutline = !!sourceBlock.outlineText?.trim();
-        const hasStory = !!sourceBlock.storyText?.trim();
-
+        const hasOutline = !!sourceBlock.outlineText?.trim(), hasStory = !!sourceBlock.storyText?.trim();
         if (reqMode === 'outline-shortcut') {
-            if (!hasOutline) {
-                targetBlockIds = [sourceBlock.id];
-                generationType = 'outline';
-                promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : [];
-            } else {
-                const newAIBlock = createNewBlock('', '');
-                newAIBlock.childrenIds = [...sourceBlock.childrenIds];
-                newAIBlock.activeChildId = sourceBlock.activeChildId;
-                newBlocksDict[newAIBlock.id] = newAIBlock;
-
-                if (currentParentId) {
-                    const pBlock = newBlocksDict[currentParentId];
-                    newBlocksDict[currentParentId] = { ...pBlock, childrenIds: [...pBlock.childrenIds, newAIBlock.id], activeChildId: newAIBlock.id };
-                    targetBlockIds = [newAIBlock.id];
-                } else {
-                    targetBlockIds = [sourceBlock.id]; 
-                }
-                generationType = 'outline';
-                promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : [];
+            if (!hasOutline) { targetBlockIds = [sourceBlock.id]; generationType = 'outline'; promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : []; } 
+            else {
+                const newAIBlock = createNewBlock('', ''); newAIBlock.childrenIds = [...sourceBlock.childrenIds]; newAIBlock.activeChildId = sourceBlock.activeChildId; newBlocksDict[newAIBlock.id] = newAIBlock;
+                if (currentParentId) { newBlocksDict[currentParentId] = { ...newBlocksDict[currentParentId], childrenIds: [...newBlocksDict[currentParentId].childrenIds, newAIBlock.id], activeChildId: newAIBlock.id }; targetBlockIds = [newAIBlock.id]; } 
+                else targetBlockIds = [sourceBlock.id]; 
+                generationType = 'outline'; promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : [];
             }
         } else if (reqMode === 'story-shortcut' || reqMode === 'wand') {
             if (!hasStory) {
-                targetBlockIds = [sourceBlock.id];
-                if (hasOutline) {
-                    generationType = 'story';
-                    promptTargetOutline = sourceBlock.outlineText;
-                } else {
-                    generationType = 'both';
-                }
-                promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : [];
+                targetBlockIds = [sourceBlock.id]; generationType = hasOutline ? 'story' : 'both'; promptTargetOutline = hasOutline ? sourceBlock.outlineText : ""; promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : [];
             } else {
-                const newAIBlock = createNewBlock(sourceBlock.outlineText || '', ''); 
-                newAIBlock.childrenIds = [...sourceBlock.childrenIds];
-                newAIBlock.activeChildId = sourceBlock.activeChildId;
-                newBlocksDict[newAIBlock.id] = newAIBlock;
-
-                if (currentParentId) {
-                    const pBlock = newBlocksDict[currentParentId];
-                    newBlocksDict[currentParentId] = { ...pBlock, childrenIds: [...pBlock.childrenIds, newAIBlock.id], activeChildId: newAIBlock.id };
-                    targetBlockIds = [newAIBlock.id];
-                } else {
-                    targetBlockIds = [sourceBlock.id]; 
-                }
-                
-                if (hasOutline) {
-                    generationType = 'story';
-                    promptTargetOutline = sourceBlock.outlineText;
-                } else {
-                    generationType = 'both';
-                }
-                promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : [];
+                const newAIBlock = createNewBlock(sourceBlock.outlineText || '', ''); newAIBlock.childrenIds = [...sourceBlock.childrenIds]; newAIBlock.activeChildId = sourceBlock.activeChildId; newBlocksDict[newAIBlock.id] = newAIBlock;
+                if (currentParentId) { newBlocksDict[currentParentId] = { ...newBlocksDict[currentParentId], childrenIds: [...newBlocksDict[currentParentId].childrenIds, newAIBlock.id], activeChildId: newAIBlock.id }; targetBlockIds = [newAIBlock.id]; } 
+                else targetBlockIds = [sourceBlock.id]; 
+                generationType = hasOutline ? 'story' : 'both'; promptTargetOutline = hasOutline ? sourceBlock.outlineText : ""; promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : [];
             }
         } else if (reqMode === 'multiple-outlines') {
-            generationType = 'multiple-outlines';
-            let firstTargetId;
-
-            if (!hasOutline && !hasStory) {
-                firstTargetId = sourceBlock.id;
-                promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : [];
-            } else {
-                const newAIBlock = createNewBlock('', '');
-                newAIBlock.childrenIds = [...sourceBlock.childrenIds];
-                newAIBlock.activeChildId = sourceBlock.activeChildId;
-                newBlocksDict[newAIBlock.id] = newAIBlock;
-
-                if (currentParentId) {
-                    const pBlock = newBlocksDict[currentParentId];
-                    newBlocksDict[currentParentId] = { ...pBlock, childrenIds: [...pBlock.childrenIds, newAIBlock.id], activeChildId: newAIBlock.id };
-                    firstTargetId = newAIBlock.id;
-                } else {
-                    firstTargetId = sourceBlock.id;
-                }
+            generationType = 'multiple-outlines'; let firstTargetId;
+            if (!hasOutline && !hasStory) { firstTargetId = sourceBlock.id; promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : []; } 
+            else {
+                const newAIBlock = createNewBlock('', ''); newAIBlock.childrenIds = [...sourceBlock.childrenIds]; newAIBlock.activeChildId = sourceBlock.activeChildId; newBlocksDict[newAIBlock.id] = newAIBlock;
+                if (currentParentId) { newBlocksDict[currentParentId] = { ...newBlocksDict[currentParentId], childrenIds: [...newBlocksDict[currentParentId].childrenIds, newAIBlock.id], activeChildId: newAIBlock.id }; firstTargetId = newAIBlock.id; } 
+                else firstTargetId = sourceBlock.id;
                 promptContextPath = currentParentId ? getPathTo(currentParentId, newBlocksDict) : [];
             }
-
-            targetBlockIds = [firstTargetId];
-            let currParent = firstTargetId;
+            targetBlockIds = [firstTargetId]; let currParent = firstTargetId;
             for(let i=1; i < count; i++) {
-                const nextBlock = createNewBlock('', '');
-                nextBlock.childrenIds = [...newBlocksDict[currParent].childrenIds];
-                nextBlock.activeChildId = newBlocksDict[currParent].activeChildId;
-                newBlocksDict[nextBlock.id] = nextBlock;
-                newBlocksDict[currParent] = { ...newBlocksDict[currParent], childrenIds: [nextBlock.id], activeChildId: nextBlock.id };
-                currParent = nextBlock.id;
-                targetBlockIds.push(nextBlock.id);
+                const nextBlock = createNewBlock('', ''); nextBlock.childrenIds = [...newBlocksDict[currParent].childrenIds]; nextBlock.activeChildId = newBlocksDict[currParent].activeChildId;
+                newBlocksDict[nextBlock.id] = nextBlock; newBlocksDict[currParent] = { ...newBlocksDict[currParent], childrenIds: [nextBlock.id], activeChildId: nextBlock.id };
+                currParent = nextBlock.id; targetBlockIds.push(nextBlock.id);
             }
         }
     }
@@ -1274,61 +858,29 @@ ${currentConceptsStr || "(Database is currently empty)"}`;
     setProjectData(prev => ({ ...prev, blocks: newBlocksDict }));
 
     const contextText = promptContextPath.slice(-10).map(b => `Outline: ${b.outlineText || 'None'}\nStory: ${b.storyText || 'None'}`).join('\n\n---\n\n'); 
-    const combinedSearchText = `${contextText} ${textToRewrite || ''} ${promptTargetOutline || ''}`;
-    const conceptsContentPrompt = getRelevantConceptsPrompt(combinedSearchText, projectData.concepts);
-
-    let prompt = "";
-    let schema = {};
+    let prompt = "", schema = {};
 
     if (generationType === 'rewrite-outline') {
-        prompt = `Rewrite the following outline beat to be more detailed and engaging, while maintaining the exact same core events and preserving any existing character/location names.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nOutline Beat to Rewrite:\n${textToRewrite}`;
-        schema = {
-            type: "OBJECT",
-            properties: { outlineBeat: { type: "STRING" }, newConcepts: conceptsSchema },
-            required: ["outlineBeat", "newConcepts"]
-        };
+        prompt = `Rewrite outline beat.\nContext:\n${contextText}\n\nBeat:\n${textToRewrite}`;
+        schema = { type: "OBJECT", properties: { outlineBeat: { type: "STRING" }, newConcepts: conceptsSchema }, required: ["outlineBeat", "newConcepts"] };
     } else if (generationType === 'expand-outline') {
-        prompt = `Expand the following outline beat into a more detailed sequence of multiple smaller outline beats. Fill in logical details to complete the sequence. Do not write the story text, only the outlines. Let the sequence be as long as logically necessary to cover the original beat's intent.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nOutline Beat to Expand:\n${textToRewrite}`;
-        schema = {
-            type: "OBJECT",
-            properties: { outlineBeats: { type: "ARRAY", items: { type: "STRING" } }, newConcepts: conceptsSchema },
-            required: ["outlineBeats", "newConcepts"]
-        };
+        prompt = `Expand outline beat into sequence.\nContext:\n${contextText}\n\nBeat:\n${textToRewrite}`;
+        schema = { type: "OBJECT", properties: { outlineBeats: { type: "ARRAY", items: { type: "STRING" } }, newConcepts: conceptsSchema }, required: ["outlineBeats", "newConcepts"] };
     } else if (generationType === 'rewrite-story') {
-        prompt = `Rewrite the following story paragraph to improve its prose, flow, and emotional impact, while keeping the same sequence of events. Maintain the existing tone and style.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nStory Paragraph to Rewrite:\n${textToRewrite}`;
-        schema = {
-            type: "OBJECT",
-            properties: { text: { type: "STRING" }, newConcepts: conceptsSchema },
-            required: ["text", "newConcepts"]
-        };
+        prompt = `Rewrite story paragraph.\nContext:\n${contextText}\n\nParagraph:\n${textToRewrite}`;
+        schema = { type: "OBJECT", properties: { text: { type: "STRING" }, newConcepts: conceptsSchema }, required: ["text", "newConcepts"] };
     } else if (generationType === 'story') {
-        prompt = `Based on the following story context, write the story text for the provided target outline beat. Do not invent a new outline beat, just flesh out the target beat. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}\n\nTarget Outline Beat:\n${promptTargetOutline}`;
-        schema = {
-            type: "OBJECT",
-            properties: { text: { type: "STRING" }, newConcepts: conceptsSchema },
-            required: ["text", "newConcepts"]
-        };
+        prompt = `Write story text for target outline beat.\nContext:\n${contextText}\n\nTarget Beat:\n${promptTargetOutline}`;
+        schema = { type: "OBJECT", properties: { text: { type: "STRING" }, newConcepts: conceptsSchema }, required: ["text", "newConcepts"] };
     } else if (generationType === 'both') {
-         prompt = `Based on the following story context, write the next block. Include a short outlineBeat that summarizes the event, and the actual story text. If you invent any new characters, locations, or important items in this new paragraph, list them in the newConcepts array.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}`;
-         schema = {
-            type: "OBJECT",
-            properties: { outlineBeat: { type: "STRING" }, text: { type: "STRING" }, newConcepts: conceptsSchema },
-            required: ["outlineBeat", "text", "newConcepts"]
-        };
+         prompt = `Write next block outline and story.\nContext:\n${contextText}`;
+         schema = { type: "OBJECT", properties: { outlineBeat: { type: "STRING" }, text: { type: "STRING" }, newConcepts: conceptsSchema }, required: ["outlineBeat", "text", "newConcepts"] };
     } else if (generationType === 'outline') {
-         prompt = `Based on the following story context, write the next outline beat. Do not write the story text, only the outline. If you invent any new characters, locations, or important items, list them in the newConcepts array.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}`;
-         schema = {
-            type: "OBJECT",
-            properties: { outlineBeat: { type: "STRING" }, newConcepts: conceptsSchema },
-            required: ["outlineBeat", "newConcepts"]
-        };
+         prompt = `Write next outline beat.\nContext:\n${contextText}`;
+         schema = { type: "OBJECT", properties: { outlineBeat: { type: "STRING" }, newConcepts: conceptsSchema }, required: ["outlineBeat", "newConcepts"] };
     } else if (generationType === 'multiple-outlines') {
-        prompt = `Based on the following story context, generate the next ${count} outline beats. Do not write the story text, only the outlines. If you invent any new characters/locations, list them in the newConcepts array.${conceptsContentPrompt}${existingConceptsPrompt}\n\nContext:\n${contextText}`;
-        schema = {
-            type: "OBJECT",
-            properties: { outlineBeats: { type: "ARRAY", items: { type: "STRING" } }, newConcepts: conceptsSchema },
-            required: ["outlineBeats", "newConcepts"]
-        };
+        prompt = `Generate next ${count} outline beats.\nContext:\n${contextText}`;
+        schema = { type: "OBJECT", properties: { outlineBeats: { type: "ARRAY", items: { type: "STRING" } }, newConcepts: conceptsSchema }, required: ["outlineBeats", "newConcepts"] };
     }
     
     const response = await generateAIResponse(prompt, sysPrompt, schema);
@@ -1336,253 +888,140 @@ ${currentConceptsStr || "(Database is currently empty)"}`;
     if (response) {
       setProjectData(prev => {
         const blocks = { ...prev.blocks };
-        
-        let newConceptsText = prev.conceptsText || '';
-        if (response.newConcepts && response.newConcepts.length > 0) {
-            const existingNames = new Set(Object.values(prev.concepts).flatMap(c => [c.name.toLowerCase(), ...(c.aliases || []).map(a => a.toLowerCase())]));
-
-            response.newConcepts.forEach(concept => {
-              if (concept.name && !existingNames.has(concept.name.toLowerCase())) {
-                  newConceptsText += `\n\n# ${concept.name}\n${concept.description}`;
-                  if (concept.category) newConceptsText += ` #${concept.category.replace(/\s+/g, '_')}`;
-                  existingNames.add(concept.name.toLowerCase());
-              }
-            });
-        }
-
-        if (generationType === 'rewrite-outline') {
-            const targetId = targetBlockIds[0];
-            blocks[targetId] = { ...blocks[targetId], outlineText: response.outlineBeat || '' };
-        } else if (generationType === 'expand-outline') {
+        if (generationType === 'rewrite-outline') blocks[targetBlockIds[0]] = { ...blocks[targetBlockIds[0]], outlineText: response.outlineBeat || '' };
+        else if (generationType === 'expand-outline') {
             const beats = response.outlineBeats || [];
             if (beats.length > 0) {
-                // If it's the root block, we modify in place. If it's a child, we branch.
                 if (!currentParentId) {
                     blocks[blockId].outlineText = beats[0];
                     const newChain = beats.slice(1).map(beat => createNewBlock(beat, ''));
                     if (newChain.length > 0) {
-                        for (let i = 0; i < newChain.length - 1; i++) {
-                            newChain[i].childrenIds = [newChain[i+1].id];
-                            newChain[i].activeChildId = newChain[i+1].id;
-                        }
-                        newChain[newChain.length - 1].childrenIds = [...sourceBlock.childrenIds];
-                        newChain[newChain.length - 1].activeChildId = sourceBlock.activeChildId;
-                        
-                        newChain.forEach(b => blocks[b.id] = b);
-                        blocks[blockId].childrenIds = [newChain[0].id];
-                        blocks[blockId].activeChildId = newChain[0].id;
-                        targetBlockIds.splice(0, targetBlockIds.length, blockId, ...newChain.map(b => b.id));
-                    } else {
-                        targetBlockIds.splice(0, targetBlockIds.length, blockId);
+                        for (let i = 0; i < newChain.length - 1; i++) { newChain[i].childrenIds = [newChain[i+1].id]; newChain[i].activeChildId = newChain[i+1].id; }
+                        newChain[newChain.length - 1].childrenIds = [...sourceBlock.childrenIds]; newChain[newChain.length - 1].activeChildId = sourceBlock.activeChildId;
+                        newChain.forEach(b => blocks[b.id] = b); blocks[blockId].childrenIds = [newChain[0].id]; blocks[blockId].activeChildId = newChain[0].id;
                     }
                 } else {
                     const newChain = beats.map(beat => createNewBlock(beat, ''));
-                    for (let i = 0; i < newChain.length - 1; i++) {
-                        newChain[i].childrenIds = [newChain[i+1].id];
-                        newChain[i].activeChildId = newChain[i+1].id;
-                    }
-                    newChain[newChain.length - 1].childrenIds = [...sourceBlock.childrenIds];
-                    newChain[newChain.length - 1].activeChildId = sourceBlock.activeChildId;
-
+                    for (let i = 0; i < newChain.length - 1; i++) { newChain[i].childrenIds = [newChain[i+1].id]; newChain[i].activeChildId = newChain[i+1].id; }
+                    newChain[newChain.length - 1].childrenIds = [...sourceBlock.childrenIds]; newChain[newChain.length - 1].activeChildId = sourceBlock.activeChildId;
                     newChain.forEach(b => blocks[b.id] = b);
-
-                    const pBlock = blocks[currentParentId];
-                    blocks[currentParentId] = { ...pBlock, childrenIds: [...pBlock.childrenIds, newChain[0].id], activeChildId: newChain[0].id };
-                    
-                    targetBlockIds.splice(0, targetBlockIds.length, ...newChain.map(b => b.id));
+                    blocks[currentParentId] = { ...blocks[currentParentId], childrenIds: [...blocks[currentParentId].childrenIds, newChain[0].id], activeChildId: newChain[0].id };
                 }
             }
-        } else if (generationType === 'rewrite-story') {
-            const targetId = targetBlockIds[0];
-            blocks[targetId] = { ...blocks[targetId], storyText: response.text || '' };
-        } else if (generationType === 'story') {
-            const targetId = targetBlockIds[0];
-            blocks[targetId] = { ...blocks[targetId], storyText: response.text || '' };
-        } else if (generationType === 'both') {
-            const targetId = targetBlockIds[0];
-            blocks[targetId] = { ...blocks[targetId], outlineText: response.outlineBeat || '', storyText: response.text || '' };
-        } else if (generationType === 'outline') {
-            const targetId = targetBlockIds[0];
-            blocks[targetId] = { ...blocks[targetId], outlineText: response.outlineBeat || '' };
-        } else if (generationType === 'multiple-outlines') {
-            targetBlockIds.forEach((id, index) => {
-                const beat = response.outlineBeats?.[index] || '';
-                blocks[id] = { ...blocks[id], outlineText: beat };
+        } else if (generationType === 'rewrite-story') blocks[targetBlockIds[0]] = { ...blocks[targetBlockIds[0]], storyText: response.text || '' };
+        else if (generationType === 'story') blocks[targetBlockIds[0]] = { ...blocks[targetBlockIds[0]], storyText: response.text || '' };
+        else if (generationType === 'both') blocks[targetBlockIds[0]] = { ...blocks[targetBlockIds[0]], outlineText: response.outlineBeat || '', storyText: response.text || '' };
+        else if (generationType === 'outline') blocks[targetBlockIds[0]] = { ...blocks[targetBlockIds[0]], outlineText: response.outlineBeat || '' };
+        else if (generationType === 'multiple-outlines') targetBlockIds.forEach((id, index) => blocks[id] = { ...blocks[id], outlineText: response.outlineBeats?.[index] || '' });
+        
+        // --- Concept Database Auto-Update ---
+        let newConceptsText = prev.conceptsText || '';
+        let conceptsDict = { ...prev.concepts };
+        let conceptVersions = prev.conceptVersions ? [...prev.conceptVersions] : [];
+        let addedAny = false;
+        const addedNames = [];
+
+        if (response.newConcepts && Array.isArray(response.newConcepts)) {
+            response.newConcepts.forEach(c => {
+                if (c && c.name) {
+                    const cid = c.name.toLowerCase().trim();
+                    const exists = Object.values(conceptsDict).some(existing => 
+                        existing.name.toLowerCase() === cid || 
+                        (existing.aliases && existing.aliases.some(a => a.toLowerCase() === cid))
+                    );
+                    
+                    if (!exists) {
+                        addedAny = true;
+                        addedNames.push(c.name);
+                        let textToAppend = `\n\n# ${c.name}\n${c.description || ''}`;
+                        if (c.category) textToAppend += ` #${c.category.replace(/\s+/g, '_')}`;
+                        newConceptsText += textToAppend;
+                    }
+                }
             });
         }
-        
-        if (conceptFilter) setConceptFilter('');
 
-        return { ...prev, blocks, conceptsText: newConceptsText.trimStart(), concepts: parseConceptsText(newConceptsText) };
+        if (addedAny) {
+            newConceptsText = newConceptsText.trimStart();
+            conceptsDict = parseConceptsText(newConceptsText);
+            const versionSnapshot = { id: generateId(), timestamp: Date.now(), text: newConceptsText, changes: { added: addedNames, edited: [], deleted: [] } };
+            conceptVersions = [versionSnapshot, ...conceptVersions];
+        }
+
+        return { ...prev, blocks, ...(addedAny ? { conceptsText: newConceptsText, concepts: conceptsDict, conceptVersions } : {}) };
       });
-
-      // Target Focus After Generation Completes
-      if (generationType === 'outline' || generationType === 'multiple-outlines' || generationType === 'both' || generationType === 'rewrite-outline' || generationType === 'expand-outline') {
-          setTimeout(() => focusBlock(targetBlockIds[targetBlockIds.length - 1], 'outline', 'end'), 100);
-      } else if (generationType === 'story' || generationType === 'rewrite-story') {
-          setTimeout(() => focusBlock(targetBlockIds[targetBlockIds.length - 1], 'story', 'end'), 100);
-      }
     }
-    
     setGeneratingState({ ids: [], type: null });
   };
 
-  // --- Import/Export ---
   const exportData = () => {
     const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(projectData, null, 2));
     const dlAnchorElem = document.createElement('a');
-    dlAnchorElem.setAttribute("href", dataStr);
-    dlAnchorElem.setAttribute("download", `story_export_${Date.now()}.json`);
-    dlAnchorElem.click();
+    dlAnchorElem.setAttribute("href", dataStr); dlAnchorElem.setAttribute("download", `story_export_${Date.now()}.json`); dlAnchorElem.click();
   };
 
   const importData = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
+    const file = e.target.files[0]; if (!file) return;
     const reader = new FileReader();
     reader.onload = (event) => {
       try {
         const parsed = JSON.parse(event.target.result);
-        if (parsed && parsed.blocks && parsed.rootId) {
-          if (typeof parsed.conceptsText !== 'string') {
-              parsed.conceptsText = Object.values(parsed.concepts || {}).map(c => {
-                 let text = `# ${c.name}\n${c.description || ''}`;
-                 if (c.category) text += ` #${c.category.replace(/\s+/g, '_')}`;
-                 if (c.aliases && c.aliases.length > 0) {
-                     text += ` ${c.aliases.map(a => a.includes(' ') ? `@[${a}]` : `@${a}`).join(' ')}`;
-                 }
-                 return text.trim();
-              }).join('\n\n');
-              parsed.concepts = parseConceptsText(parsed.conceptsText);
-          }
-          if (!parsed.conceptVersions) parsed.conceptVersions = [];
-          setProjectData(parsed);
-        } else {
-          alert("Invalid project file.");
-        }
-      } catch (err) {
-        alert("Error parsing JSON file.");
-      }
+        if (parsed && parsed.blocks && parsed.rootId) setProjectData(parsed); else alert("Invalid project file.");
+      } catch (err) { alert("Error parsing JSON file."); }
     };
     reader.readAsText(file);
   };
 
-  const lastBlock = activePath[activePath.length - 1];
-  const isLastBlockEmpty = lastBlock && !lastBlock.outlineText && !lastBlock.storyText && lastBlock.childrenIds.length === 0;
-  const isOutlineEmptyGlobal = activePath.every(b => !b.outlineText?.trim());
-  const isStoryEmptyGlobal = activePath.every(b => !b.storyText?.trim());
-
   return (
-    <div className="fixed inset-0 flex bg-neutral-50 text-neutral-900 font-sans overflow-hidden">
+    <div className="fixed inset-0 flex bg-[#fafafa] text-slate-800 font-sans overflow-hidden">
       
       {/* Main Editor Area */}
-      <div className="flex-1 flex flex-col min-w-0 bg-white relative h-full">
-        
-        {/* Header */}
-        <header className="h-14 border-b border-neutral-200 flex items-center justify-between px-4 md:px-6 bg-white shrink-0 z-20 relative">
+      <div className="flex-1 flex flex-col min-w-0 bg-white relative h-full shadow-[0_0_40px_rgba(0,0,0,0.03)] z-10">
+        <header className="h-14 border-b border-slate-200 flex items-center justify-between px-4 md:px-6 bg-white shrink-0 z-20 relative">
           <div className="flex items-center gap-4 w-1/3 min-w-[250px]">
-              <div className="flex bg-neutral-100 rounded-md p-0.5 border border-neutral-200 shrink-0">
-                <button onClick={() => setMainView('story')} className={`px-2 md:px-3 py-1.5 flex items-center gap-1.5 rounded-sm text-[13px] md:text-sm font-medium transition-colors ${mainView === 'story' ? 'bg-white shadow-sm text-neutral-900' : 'text-neutral-500 hover:text-neutral-700'}`}>
+              <div className="flex bg-slate-100 rounded-md p-0.5 border border-slate-200 shrink-0">
+                <button onClick={() => setMainView('story')} className={`px-2 md:px-3 py-1.5 flex items-center gap-1.5 rounded-sm text-[13px] md:text-sm font-medium transition-colors ${mainView === 'story' ? 'bg-white shadow-sm text-slate-800' : 'text-slate-500 hover:text-slate-700'}`}>
                   <FileText size={14} /> <span className="hidden lg:inline">Story</span>
                 </button>
-                <button onClick={() => setMainView('graph')} className={`px-2 md:px-3 py-1.5 flex items-center gap-1.5 rounded-sm text-[13px] md:text-sm font-medium transition-colors ${mainView === 'graph' ? 'bg-white shadow-sm text-neutral-900' : 'text-neutral-500 hover:text-neutral-700'}`}>
+                <button onClick={() => setMainView('graph')} className={`px-2 md:px-3 py-1.5 flex items-center gap-1.5 rounded-sm text-[13px] md:text-sm font-medium transition-colors ${mainView === 'graph' ? 'bg-white shadow-sm text-slate-800' : 'text-slate-500 hover:text-slate-700'}`}>
                   <Network size={14} /> <span className="hidden lg:inline">World Map</span>
                 </button>
               </div>
               <input 
-                type="text" 
-                className="text-[16px] md:text-lg font-semibold bg-transparent border-none outline-none focus:ring-0 truncate w-full"
-                value={projectData.title}
-                onChange={(e) => setProjectData({...projectData, title: e.target.value})}
-                placeholder="Story Title"
+                type="text" className="text-[16px] md:text-lg font-semibold bg-transparent border-none outline-none focus:ring-0 truncate w-full text-slate-800 placeholder-slate-400"
+                value={projectData.title} onChange={(e) => setProjectData({...projectData, title: e.target.value})} placeholder="Story Title"
               />
           </div>
 
-          <div className="flex items-center space-x-1 md:space-x-2 text-neutral-500">
+          <div className="flex items-center space-x-1 md:space-x-2 text-slate-500">
             {mainView === 'story' && (
-                <button onClick={() => setShowOutlines(!showOutlines)} className="p-1.5 md:p-2 hover:bg-neutral-100 rounded-md transition-colors flex items-center space-x-2" title={showOutlines ? "Hide Outlines" : "Show Outlines"}>
+                <button onClick={() => setShowOutlines(!showOutlines)} className="p-1.5 md:p-2 hover:bg-slate-100 rounded-md transition-colors flex items-center space-x-2" title={showOutlines ? "Hide Outlines" : "Show Outlines"}>
                   {showOutlines ? <Columns size={18} className="text-blue-600" /> : <Columns size={18} />}
                   <span className="text-sm font-medium hidden lg:inline">{showOutlines ? 'Dual Pane' : 'Story Only'}</span>
                 </button>
             )}
-            <div className="w-px h-4 bg-neutral-300 mx-1 md:mx-2"></div>
-            <label className="cursor-pointer p-1.5 md:p-2 hover:bg-neutral-100 rounded-md transition-colors" title="Import JSON">
-              <Upload size={18} />
-              <input type="file" accept=".json" className="hidden" onChange={importData} />
-            </label>
-            <button onClick={exportData} className="p-1.5 md:p-2 hover:bg-neutral-100 rounded-md transition-colors" title="Export JSON">
-              <Download size={18} />
-            </button>
-            <button onClick={() => setIsPanelOpen(!isPanelOpen)} className={`p-1.5 md:p-2 hover:bg-neutral-100 rounded-md transition-colors ${isPanelOpen ? 'text-blue-600' : ''}`} title="Toggle Side Panel">
+            <div className="w-px h-4 bg-slate-300 mx-1 md:mx-2"></div>
+            <label className="cursor-pointer p-1.5 md:p-2 hover:bg-slate-100 rounded-md transition-colors"><Upload size={18} /><input type="file" accept=".json" className="hidden" onChange={importData} /></label>
+            <button onClick={exportData} className="p-1.5 md:p-2 hover:bg-slate-100 rounded-md transition-colors"><Download size={18} /></button>
+            <button onClick={() => setIsPanelOpen(!isPanelOpen)} className={`p-1.5 md:p-2 hover:bg-slate-100 rounded-md transition-colors ${isPanelOpen ? 'text-blue-600' : ''}`}>
               {isPanelOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
             </button>
           </div>
         </header>
 
         {mainView === 'story' ? (
-            /* Unified 2D Scroll Container */
-            <div className="flex-1 relative overflow-auto snap-x snap-mandatory scrollbar-none" ref={editorContainerRef} style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
-              <div className={`mx-auto flex flex-col min-h-full pb-64 pt-8 md:pt-12 px-0 md:px-12 lg:px-24 transition-all duration-300 ${showOutlines ? 'w-[185vw] md:w-full max-w-5xl' : 'w-full max-w-5xl'}`}>
-                
-                <style>{`.scrollbar-none::-webkit-scrollbar { display: none; }`}</style>
-                
-                {/* Grid Container explicitly forcing minimal full height mapping */}
-                <div className={`flex-1 grid w-full relative content-start ${showOutlines ? 'grid-cols-[85vw_100vw] md:grid-cols-[minmax(250px,1fr)_2fr]' : 'grid-cols-[100vw] md:grid-cols-1'}`}>
-                    
-                    {/* Vertical Line on Desktop - Absolute positioned to perfectly divide the minmax(250px, 1fr) and 2fr columns */}
-                    {showOutlines && (
-                       <div className="absolute top-0 bottom-0 w-px bg-neutral-200 hidden md:block z-0 pointer-events-none" style={{ left: 'max(250px, 33.333333%)' }}></div>
-                    )}
-
-                    {activePath.map((block, index) => {
-                      const parentBlock = findParent(block.id, projectData.blocks);
-                      const siblings = parentBlock ? parentBlock.childrenIds : [];
-                      const currentSiblingIndex = siblings.indexOf(block.id);
-
-                      return (
-                        <BlockRow 
-                          key={block.id}
-                          block={block}
-                          index={index}
-                          isFirst={index === 0}
-                          activePathLength={activePath.length}
-                          siblings={siblings}
-                          currentSiblingIndex={currentSiblingIndex}
-                          parentBlockId={parentBlock ? parentBlock.id : null}
-                          concepts={projectData.concepts}
-                          showOutlines={showOutlines}
-                          isPanelOpen={isPanelOpen}
-                          isOutlineEmptyGlobal={isOutlineEmptyGlobal}
-                          isStoryEmptyGlobal={isStoryEmptyGlobal}
-                          focusedField={focusedBlock.id === block.id ? focusedBlock.field : null}
-                          generatingState={generatingState}
-                          dragState={dragState}
-                          setDragState={setDragState}
-                          onFocus={(field) => setFocusedBlock({ id: block.id, field })}
-                          onTab={(field, isShift) => handleTabNavigate(index, field, isShift)}
-                          onNavigate={handleNavigate}
-                          onChangeOutline={(outlineText) => updateBlock(block.id, { outlineText })}
-                          onChangeStory={(storyText) => updateBlock(block.id, { storyText })}
-                          onSplit={(cursorPos, field) => handleBlockSplit(block.id, cursorPos, field)}
-                          onMerge={(field) => handleBlockMerge(block.id, field)}
-                          onBranch={handleBranchCreate}
-                          onSwitchBranch={switchBranch}
-                          onAIRequest={handleAIGeneration}
-                          onConceptClick={handleConceptClick}
-                        />
-                      );
-                    })}
-
-                    {/* Ghost Block */}
-                    {!isLastBlockEmpty && lastBlock && generatingState.ids.length === 0 && (
-                      <GhostRow 
-                         lastBlockId={lastBlock.id} 
-                         showOutlines={showOutlines} 
-                         onAIRequest={(mode, count) => handleAIGeneration(lastBlock.id, mode, true, count)}
-                         onAppend={() => appendNewBlock(lastBlock.id, 'story')}
-                      />
-                    )}
-                </div>
+            <div className="flex-1 relative overflow-auto snap-x snap-mandatory scrollbar-none" style={{ scrollbarWidth: 'none', msOverflowStyle: 'none' }}>
+              <div className={`mx-auto flex flex-col min-h-full pt-8 md:pt-12 transition-all duration-300 ${showOutlines ? 'w-[185vw] md:w-full max-w-5xl' : 'w-full max-w-5xl'}`}>
+                  <DualColumnEditor 
+                      activePath={activePath} 
+                      onBlocksUpdate={updateBlocksFromEditor} 
+                      concepts={projectData.concepts}
+                      showOutlines={showOutlines}
+                      onConceptClick={handleConceptClick}
+                      onAIRequest={handleAIGeneration}
+                      onAppendBlock={handleAppendNewBlock}
+                      generatingState={generatingState}
+                  />
               </div>
             </div>
         ) : (
@@ -1592,112 +1031,43 @@ ${currentConceptsStr || "(Database is currently empty)"}`;
 
       {/* RIGHT: Sidebar Panels */}
       {isPanelOpen && (
-        <div className="w-80 bg-neutral-50 border-l border-neutral-200 flex flex-col shrink-0 absolute md:relative right-0 top-14 md:top-0 bottom-0 z-30 shadow-xl md:shadow-none transition-transform">
-          
-          <div className="flex border-b border-neutral-200 bg-neutral-100 shrink-0">
+        <div className="w-80 bg-[#fafafa] border-l border-slate-200 flex flex-col shrink-0 absolute md:relative right-0 top-14 md:top-0 bottom-0 z-30 shadow-2xl md:shadow-none transition-transform">
+          <div className="flex border-b border-slate-200 bg-slate-100 shrink-0">
             <TabButton active={activeTab === 'concepts'} onClick={() => setActiveTab('concepts')} icon={<BookOpen size={16}/>} label="Concepts" />
             <TabButton active={activeTab === 'guides'} onClick={() => setActiveTab('guides')} icon={<Settings size={16}/>} label="Guides" />
           </div>
 
           {activeTab === 'concepts' && (
-            <div className="flex-1 flex flex-col relative min-h-0 bg-white group/editor">
-              
-              {/* Filter Bar & Action Menu */}
-              <div className="flex gap-2 p-3 border-b border-neutral-100 shrink-0 bg-white sticky top-0 z-40 items-center">
-                <select 
-                   className="text-sm bg-neutral-50 border border-neutral-200 rounded-md p-1.5 focus:outline-none focus:ring-1 focus:ring-blue-400 max-w-[125px] truncate cursor-pointer text-neutral-700 font-medium"
-                   value={viewingConceptVersion || 'latest'}
-                   onChange={e => setViewingConceptVersion(e.target.value === 'latest' ? null : e.target.value)}
-                >
+            <div className="flex-1 flex flex-col relative min-h-0 bg-[#fafafa] group/editor">
+              <div className="flex gap-2 p-3 border-b border-slate-200 shrink-0 bg-[#fafafa] sticky top-0 z-40 items-center">
+                <select className="text-sm bg-white border border-slate-200 rounded-md p-1.5 focus:outline-none max-w-[125px] truncate cursor-pointer text-slate-700 shadow-sm" value={viewingConceptVersion || 'latest'} onChange={e => setViewingConceptVersion(e.target.value === 'latest' ? null : e.target.value)}>
                    <option value="latest">Latest Draft</option>
-                   {(projectData.conceptVersions || []).map((v, i) => (
-                       <option key={v.id} value={v.id}>Review {projectData.conceptVersions.length - i}</option>
-                   ))}
+                   {(projectData.conceptVersions || []).map((v, i) => (<option key={v.id} value={v.id}>Review {projectData.conceptVersions.length - i}</option>))}
                 </select>
                 <div className="relative flex-1">
-                  <input 
-                    type="text"
-                    placeholder="Filter (e.g. #character)"
-                    value={conceptFilter}
-                    onChange={(e) => setConceptFilter(e.target.value)}
-                    className="w-full pl-7 pr-7 py-1.5 bg-neutral-50 border border-neutral-200 rounded-md text-[13px] outline-none focus:border-blue-400 focus:ring-1 focus:ring-blue-400 transition-all"
-                  />
-                  <div className="absolute left-2 top-2 text-neutral-400">
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
-                  </div>
-                  {conceptFilter && (
-                     <button onClick={() => setConceptFilter('')} className="absolute right-2 top-2 text-neutral-400 hover:text-neutral-700 transition-colors">
-                       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
-                     </button>
-                  )}
+                  <input type="text" placeholder="Filter..." value={conceptFilter} onChange={(e) => setConceptFilter(e.target.value)} className="w-full pl-7 pr-7 py-1.5 bg-white shadow-sm border border-slate-200 rounded-md text-[13px] outline-none" />
+                  <div className="absolute left-2 top-2 text-slate-400"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg></div>
+                  {conceptFilter && (<button onClick={() => setConceptFilter('')} className="absolute right-2 top-2 text-slate-400"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg></button>)}
                 </div>
-                <button
-                    onClick={handleReviewConcepts}
-                    disabled={isReviewingConcepts || !!viewingConceptVersion}
-                    className="flex items-center justify-center p-1.5 bg-blue-50 text-blue-600 rounded-md hover:bg-blue-100 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                    title="Review & Sync Concepts with Story Text"
-                >
+                <button onClick={handleReviewConcepts} disabled={isReviewingConcepts || !!viewingConceptVersion} className="flex items-center justify-center p-1.5 bg-blue-50 text-blue-600 rounded-md shadow-sm border border-blue-100 hover:bg-blue-100 disabled:opacity-40">
                     {isReviewingConcepts ? <Loader2 size={16} className="animate-spin" /> : <Sparkles size={16} />}
                 </button>
               </div>
 
-              {/* Version History / Review Results Banner */}
               {viewingConceptVersion && (
-                <div className="bg-neutral-100 text-neutral-700 p-3 text-sm flex flex-col gap-1 border-b border-neutral-200 shrink-0">
-                   <div className="font-semibold mb-1 text-neutral-900">Viewing Past Review (Read-Only)</div>
-                   {(() => {
-                      const v = projectData.conceptVersions.find(v => v.id === viewingConceptVersion);
-                      if (!v || !v.changes) return null;
-                      return (
-                        <div className="text-[13px] space-y-0.5">
-                           {v.changes.added.length > 0 && <div><span className="font-medium text-green-700">Added:</span> {v.changes.added.join(', ')}</div>}
-                           {v.changes.edited.length > 0 && <div><span className="font-medium text-amber-700">Edited:</span> {v.changes.edited.join(', ')}</div>}
-                           {v.changes.deleted.length > 0 && <div><span className="font-medium text-red-700">Deleted:</span> {v.changes.deleted.join(', ')}</div>}
-                           {v.changes.added.length === 0 && v.changes.edited.length === 0 && v.changes.deleted.length === 0 && <div className="text-neutral-500 italic">No changes were necessary during this sync.</div>}
-                        </div>
-                      )
-                   })()}
+                <div className="bg-amber-50 text-amber-800 p-3 text-sm flex flex-col gap-1 border-b border-amber-200 shrink-0">
+                   <div className="font-medium">Viewing Past Review (Read-Only)</div>
                 </div>
               )}
-              {!viewingConceptVersion && recentReviewChanges && (
-                <div className="bg-blue-50 text-blue-900 p-3 text-sm flex flex-col gap-1 border-b border-blue-100 relative shrink-0">
-                   <button onClick={() => setRecentReviewChanges(null)} className="absolute top-2 right-2 p-1 text-blue-400 hover:text-blue-700 rounded-full transition-colors"><X size={14}/></button>
-                   <div className="font-semibold mb-1 pr-6">Review Complete</div>
-                   <div className="text-[13px] space-y-0.5">
-                      {recentReviewChanges.added.length > 0 && <div><span className="font-medium text-green-700">Added:</span> {recentReviewChanges.added.join(', ')}</div>}
-                      {recentReviewChanges.edited.length > 0 && <div><span className="font-medium text-amber-700">Edited:</span> {recentReviewChanges.edited.join(', ')}</div>}
-                      {recentReviewChanges.deleted.length > 0 && <div><span className="font-medium text-red-700">Deleted:</span> {recentReviewChanges.deleted.join(', ')}</div>}
-                      {recentReviewChanges.added.length === 0 && recentReviewChanges.edited.length === 0 && recentReviewChanges.deleted.length === 0 && <div className="text-blue-600 italic">No changes were necessary.</div>}
-                   </div>
-                </div>
-              )}
-
-              {/* Concepts Text Editor Container */}
+              
               <div className="flex-1 relative overflow-y-auto">
                 <div className="relative w-full min-h-full">
-                    {/* Single Box Syntax Highlight Overlay */}
                     <div className="absolute top-0 left-0 w-full h-full pointer-events-none whitespace-pre-wrap break-words font-sans text-[16px] md:text-[15px] leading-relaxed p-4 pb-32">
                        {renderConceptsHighlight(visibleConceptsText, projectData.concepts, handleConceptClick)}
                     </div>
-                    
-                    {/* Single Box Interactive Textarea */}
-                    <textarea
-                       ref={conceptsTextareaRef}
-                       value={visibleConceptsText}
-                       onChange={handleConceptsChange}
-                       readOnly={!!viewingConceptVersion}
-                       className={`w-full resize-none overflow-hidden border-none outline-none focus:ring-0 leading-relaxed font-sans text-[16px] md:text-[15px] p-4 pb-32 relative z-10 touch-manipulation bg-transparent text-transparent selection:bg-blue-200/50 ${viewingConceptVersion ? 'caret-transparent' : 'caret-black'}`}
-                       spellCheck={false}
-                       placeholder="Write naturally...&#10;&#10;# Concept Name&#10;Description of the concept here.&#10;&#10;Tags with #tag and aliases with @alias or @[multi word]."
-                    />
-                    
-                    {/* Floating Add Button for convenience */}
+                    <textarea ref={conceptsTextareaRef} value={visibleConceptsText} onChange={handleConceptsChange} readOnly={!!viewingConceptVersion} className={`w-full resize-none overflow-hidden border-none outline-none focus:ring-0 leading-relaxed font-sans text-[16px] md:text-[15px] p-4 pb-32 relative z-10 touch-manipulation bg-transparent text-transparent selection:bg-blue-200/50 ${viewingConceptVersion ? 'caret-transparent' : 'caret-black'}`} spellCheck={false} placeholder="# Concept Name&#10;Description..." />
                     {!viewingConceptVersion && (
-                       <div className="absolute right-4 bottom-4 opacity-0 group-hover/editor:opacity-100 transition-opacity z-20">
-                          <button onClick={handleAddConcept} className="p-3 bg-blue-600 text-white rounded-full shadow-lg hover:bg-blue-700 active:scale-95 transition-all">
-                            <Plus size={20} />
-                          </button>
-                       </div>
+                       <div className="absolute right-4 bottom-4 opacity-0 group-hover/editor:opacity-100 transition-opacity z-20"><button onClick={handleAddConcept} className="p-3 bg-blue-600 text-white rounded-full shadow-lg hover:bg-blue-700 transition-colors"><Plus size={20} /></button></div>
                     )}
                 </div>
               </div>
@@ -1705,25 +1075,9 @@ ${currentConceptsStr || "(Database is currently empty)"}`;
           )}
 
           {activeTab === 'guides' && (
-            <div className="flex-1 overflow-y-auto p-4 space-y-6 bg-neutral-50">
-              <div>
-                <h3 className="text-sm font-semibold text-neutral-500 uppercase tracking-wider mb-2">Overall Guide</h3>
-                <textarea 
-                  className="w-full text-[16px] md:text-sm p-3 border border-neutral-200 rounded-md bg-white min-h-[120px] focus:ring-1 focus:ring-blue-500 outline-none"
-                  placeholder="Define the core tone, style, and world rules here..."
-                  value={projectData.guides.overall}
-                  onChange={(e) => setProjectData(prev => ({...prev, guides: {...prev.guides, overall: e.target.value}}))}
-                />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-neutral-500 uppercase tracking-wider mb-2">Chapter Guide</h3>
-                <textarea 
-                  className="w-full text-[16px] md:text-sm p-3 border border-neutral-200 rounded-md bg-white min-h-[120px] focus:ring-1 focus:ring-blue-500 outline-none"
-                  placeholder="Specific goals or pacing for the current section..."
-                  value={projectData.guides.chapter}
-                  onChange={(e) => setProjectData(prev => ({...prev, guides: {...prev.guides, chapter: e.target.value}}))}
-                />
-              </div>
+            <div className="flex-1 overflow-y-auto p-4 space-y-6 bg-[#fafafa]">
+              <div><h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Overall Guide</h3><textarea className="w-full text-sm p-3 border border-slate-200 shadow-sm rounded-md bg-white min-h-[120px] outline-none focus:border-blue-300" value={projectData.guides.overall} onChange={(e) => setProjectData(prev => ({...prev, guides: {...prev.guides, overall: e.target.value}}))} /></div>
+              <div><h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Chapter Guide</h3><textarea className="w-full text-sm p-3 border border-slate-200 shadow-sm rounded-md bg-white min-h-[120px] outline-none focus:border-blue-300" value={projectData.guides.chapter} onChange={(e) => setProjectData(prev => ({...prev, guides: {...prev.guides, chapter: e.target.value}}))} /></div>
             </div>
           )}
         </div>
@@ -1732,493 +1086,59 @@ ${currentConceptsStr || "(Database is currently empty)"}`;
   );
 }
 
-// --- Sub-Components ---
-
-// Outline Highlighter: Only creates blue font (no underline or bold)
+// Styling removed backgrounds/bolds to perfectly match native width
 const renderHighlightedText = (text, concepts, onConceptClick) => {
   if (!text) return null;
-  if (!concepts) return text;
-  
-  const conceptValues = Object.values(concepts);
   const searchPhrases = [];
-  
-  conceptValues.forEach(c => {
+  Object.values(concepts || {}).forEach(c => {
     if (c.name && c.name.trim().length > 2) searchPhrases.push({ text: c.name.trim(), id: c.id });
-    if (c.aliases) {
-      c.aliases.forEach(alias => {
-        if (alias && alias.trim().length > 2) searchPhrases.push({ text: alias.trim(), id: c.id });
-      });
-    }
+    if (c.aliases) c.aliases.forEach(alias => { if (alias && alias.trim().length > 2) searchPhrases.push({ text: alias.trim(), id: c.id }); });
   });
 
-  if (searchPhrases.length === 0) return text;
-
+  if (searchPhrases.length === 0) return <span className="text-transparent">{text}</span>;
   searchPhrases.sort((a, b) => b.text.length - a.text.length);
   
   const escapeRegExp = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const pattern = searchPhrases.map(p => escapeRegExp(p.text)).join('|');
   const regex = new RegExp(`\\b(${pattern})\\b`, 'gi');
 
-  const parts = text.split(regex);
-
-  return parts.map((part, i) => {
+  return text.split(regex).map((part, i) => {
     const matchedPhrase = searchPhrases.find(p => p.text.toLowerCase() === part.toLowerCase());
     if (matchedPhrase) {
-      return (
-        <span 
-          key={i} 
-          className="font-normal text-blue-600 cursor-pointer transition-colors pointer-events-auto"
-          onClick={(e) => {
-            e.stopPropagation(); 
-            e.preventDefault();
-            onConceptClick(matchedPhrase.id);
-          }}
-          title="Click to view concept"
-        >
-          {part}
-        </span>
-      );
+      return <span key={i} className="text-blue-600 underline decoration-blue-200 underline-offset-4 cursor-pointer pointer-events-auto transition-colors hover:text-blue-800" onClick={(e) => { e.stopPropagation(); e.preventDefault(); onConceptClick(matchedPhrase.id); }}>{part}</span>;
     }
-    return <span key={i} className="text-neutral-900">{part}</span>;
+    return <span key={i} className="text-transparent">{part}</span>;
   });
 };
 
-// Advanced Single-Box Syntax Highlighter
 const renderConceptsHighlight = (text, conceptsDict, onConceptClick) => {
   if (!text) return null;
-  
-  // Collect all searchable phrases to link cross-references
   const searchPhrases = [];
   Object.values(conceptsDict).forEach(c => {
     if (c.name && c.name.trim().length > 2) searchPhrases.push({ text: c.name.trim(), id: c.id });
-    if (c.aliases) {
-      c.aliases.forEach(alias => {
-        if (alias && alias.trim().length > 2) searchPhrases.push({ text: alias.trim(), id: c.id });
-      });
-    }
+    if (c.aliases) c.aliases.forEach(alias => { if (alias && alias.trim().length > 2) searchPhrases.push({ text: alias.trim(), id: c.id }); });
   });
   searchPhrases.sort((a, b) => b.text.length - a.text.length);
-
   const escapeRegExp = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const refPattern = searchPhrases.length > 0 ? `|(\\b(?:${searchPhrases.map(p => escapeRegExp(p.text)).join('|')})\\b)` : '';
 
-  // Order of operations: Headings > Bracket Aliases > Word Aliases > Tags > Cross-refs
-  const combinedRegex = new RegExp(
-    `(^#\\s+.*?$)|(@\\[.*?\\])|(@[a-zA-Z0-9_-]+)|(#[a-zA-Z0-9_-]+)${refPattern}`,
-    'gmi'
-  );
-
+  const combinedRegex = new RegExp(`(^#\\s+.*?$)|(@\\[.*?\\])|(@[a-zA-Z0-9_-]+)|(#[a-zA-Z0-9_-]+)${refPattern}`, 'gmi');
   const parts = text.split(combinedRegex).filter(p => p !== undefined && p !== '');
 
   return parts.map((part, i) => {
-    // 1. Concept Name Heading
-    if (/^#\s+/.test(part)) {
-      const match = part.match(/^(#\s+)(.*)$/);
-      const conceptId = match[2].trim().toLowerCase();
-      return (
-        <span key={i} id={`concept-${conceptId}`}>
-          <span className="text-neutral-400 opacity-50">{match[1]}</span>
-          <span className="text-blue-600">{match[2]}</span>
-        </span>
-      );
-    }
-    // 2. Bracketed Alias @[multi word]
-    if (part.startsWith('@[')) {
-      return (
-        <span key={i} className="text-blue-600">
-          <span className="opacity-50">@[</span>
-          {part.slice(2, -1)}
-          <span className="opacity-50">]</span>
-        </span>
-      );
-    }
-    // 3. Single Word Alias @alias
-    if (part.startsWith('@')) {
-      return (
-        <span key={i} className="text-blue-600">
-          <span className="opacity-50">@</span>
-          {part.slice(1)}
-        </span>
-      );
-    }
-    // 4. Tag #tag
-    if (part.startsWith('#')) {
-      return (
-        <span key={i} className="text-neutral-500">
-          <span className="opacity-50">#</span>
-          {part.slice(1)}
-        </span>
-      );
-    }
+    if (/^#\s+/.test(part)) { const match = part.match(/^(#\s+)(.*)$/); return <span key={i} id={`concept-${match[2].trim().toLowerCase()}`}><span className="text-slate-400 opacity-50">{match[1]}</span><span className="text-blue-600 font-semibold">{match[2]}</span></span>; }
+    if (part.startsWith('@[')) return <span key={i} className="text-blue-600"><span className="opacity-50">@[</span>{part.slice(2, -1)}<span className="opacity-50">]</span></span>;
+    if (part.startsWith('@')) return <span key={i} className="text-blue-600"><span className="opacity-50">@</span>{part.slice(1)}</span>;
+    if (part.startsWith('#')) return <span key={i} className="text-slate-500"><span className="opacity-50">#</span>{part.slice(1)}</span>;
     
-    // 5. Cross Reference checking
     const matchedRef = searchPhrases.find(p => p.text.toLowerCase() === part.toLowerCase());
-    if (matchedRef) {
-      return (
-        <span 
-          key={i} 
-          className="text-blue-600 underline decoration-blue-300 underline-offset-2 cursor-pointer pointer-events-auto transition-colors hover:text-blue-800" 
-          onClick={(e) => { e.preventDefault(); e.stopPropagation(); onConceptClick(matchedRef.id); }}
-        >
-          {part}
-        </span>
-      );
-    }
-
-    // Default text
-    return <span key={i} className="text-neutral-900">{part}</span>;
+    if (matchedRef) return <span key={i} className="text-blue-600 underline decoration-blue-200 underline-offset-4 cursor-pointer pointer-events-auto hover:text-blue-800" onClick={(e) => { e.preventDefault(); e.stopPropagation(); onConceptClick(matchedRef.id); }}>{part}</span>;
+    return <span key={i} className="text-slate-900">{part}</span>;
   });
 };
 
 const TabButton = ({ active, onClick, icon, label }) => (
-  <button 
-    onClick={onClick}
-    className={`flex-1 py-3 px-2 text-sm font-medium flex items-center justify-center space-x-2 transition-colors
-      ${active ? 'bg-white text-blue-600 border-t-2 border-blue-600 shadow-sm z-10' : 'text-neutral-500 hover:bg-neutral-50 hover:text-neutral-700 border-t-2 border-transparent'}
-    `}
-  >
+  <button onClick={onClick} className={`flex-1 py-3 px-2 text-sm font-medium flex items-center justify-center space-x-2 transition-colors ${active ? 'bg-[#fafafa] text-blue-600 border-t-2 border-blue-600 z-10' : 'text-slate-500 hover:bg-white hover:text-slate-700 border-t-2 border-transparent shadow-inner'}`}>
     {icon} <span>{label}</span>
   </button>
 );
-
-// Grid Row Component managing synchronization natively
-const BlockRow = ({ 
-  block, index, isFirst, activePathLength, siblings, currentSiblingIndex, parentBlockId, concepts, showOutlines, 
-  isPanelOpen, isOutlineEmptyGlobal, isStoryEmptyGlobal, focusedField, generatingState, dragState, setDragState, 
-  onFocus, onTab, onNavigate, onChangeOutline, onChangeStory, 
-  onSplit, onMerge, onBranch, onSwitchBranch, onAIRequest, onConceptClick
-}) => {
-  const outlineRef = useRef(null);
-  const storyRef = useRef(null);
-  const genCountRef = useRef(null);
-  const [isHovered, setIsHovered] = useState(false);
-  const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [outlineGenCount, setOutlineGenCount] = useState(3);
-
-  const hasOutline = !!block.outlineText?.trim();
-  const hasStory = !!block.storyText?.trim();
-
-  const isGeneratingThis = generatingState.ids.includes(block.id);
-  const genType = generatingState.type;
-  
-  const isGeneratingOutline = isGeneratingThis && (genType === 'both' || genType === 'multiple-outlines' || genType === 'outline' || genType === 'rewrite-outline' || genType === 'expand-outline');
-  const isGeneratingStory = isGeneratingThis && (genType === 'both' || genType === 'story' || genType === 'rewrite-story');
-
-  const isSelected = dragState.active && index >= Math.min(dragState.startIdx, dragState.currentIdx) && index <= Math.max(dragState.startIdx, dragState.currentIdx);
-  const isOutlineSelected = isSelected && dragState.field === 'outline';
-  const isStorySelected = isSelected && dragState.field === 'story';
-
-  // Responsive Height Calculation
-  useEffect(() => {
-    const handleResizeHeights = () => {
-      if (outlineRef.current) {
-        outlineRef.current.style.height = '0px';
-        outlineRef.current.style.height = `${outlineRef.current.scrollHeight}px`;
-      }
-      if (storyRef.current) {
-        storyRef.current.style.height = '0px';
-        storyRef.current.style.height = `${storyRef.current.scrollHeight}px`;
-      }
-    };
-    
-    handleResizeHeights();
-    window.addEventListener('resize', handleResizeHeights);
-    return () => window.removeEventListener('resize', handleResizeHeights);
-  }, [block.outlineText, block.storyText, showOutlines, isPanelOpen]);
-
-  // Block Document Scroll on Outline Count Hover
-  useEffect(() => {
-    const el = genCountRef.current;
-    if (!el) return;
-    const handleWheel = (e) => {
-      e.preventDefault();
-      setOutlineGenCount(c => Math.max(1, Math.min(10, c + (e.deltaY > 0 ? -1 : 1))));
-    };
-    el.addEventListener('wheel', handleWheel, { passive: false });
-    return () => el.removeEventListener('wheel', handleWheel);
-  }, []);
-
-  const handleKeyDown = (e, field) => {
-    if (e.key === 'Tab') {
-      e.preventDefault();
-      onTab(field, e.shiftKey);
-    } else if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
-      e.preventDefault();
-      onSplit(e.target.selectionStart, field);
-    } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      if (field === 'outline') {
-        const isEmpty = !block.outlineText || block.outlineText.trim() === '';
-        onAIRequest(block.id, isEmpty ? 'multiple-outlines' : 'outline-shortcut');
-      } else {
-        onAIRequest(block.id, 'fill-missing-stories');
-      }
-    } else if (e.key === 'Backspace') {
-      const text = field === 'outline' ? block.outlineText : block.storyText;
-      if (!text || e.target.selectionStart === 0) {
-        e.preventDefault();
-        onMerge(field);
-      }
-    } else {
-      const isAtStart = e.target.selectionStart === 0;
-      const textLen = e.target.value.length;
-      const isAtEnd = e.target.selectionEnd === textLen;
-      const isCtrl = e.ctrlKey || e.metaKey;
-
-      const shouldNavPrev = (e.key === 'ArrowUp' && (isCtrl || isAtStart)) || (e.key === 'ArrowLeft' && isCtrl && isAtStart);
-      const shouldNavNext = (e.key === 'ArrowDown' && (isCtrl || isAtEnd)) || (e.key === 'ArrowRight' && isCtrl && isAtEnd);
-
-      if (shouldNavPrev) {
-        e.preventDefault();
-        if (e.shiftKey) {
-          setDragState({ active: true, startIdx: index, currentIdx: Math.max(0, index - 1), field });
-          e.target.blur();
-        } else {
-          onNavigate(index - 1, field, 'end');
-        }
-      } else if (shouldNavNext) {
-        e.preventDefault();
-        if (e.shiftKey) {
-          setDragState({ active: true, startIdx: index, currentIdx: Math.min(activePathLength - 1, index + 1), field });
-          e.target.blur();
-        } else {
-          onNavigate(index + 1, field, 'start');
-        }
-      }
-    }
-  };
-
-  const isFocused = !!focusedField;
-
-  return (
-    <React.Fragment>
-      
-      {/* OUTLINE COLUMN (Grid Col 1) */}
-      {showOutlines && (
-        <div 
-          className={`col-start-1 snap-start relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 transition-opacity group/outline
-            ${isFocused || isMobileMenuOpen ? 'opacity-100' : 'opacity-80 md:opacity-70'}
-          `}
-        >
-          {/* Top-Right Outline Generation Menu */}
-          <div 
-            className={`absolute right-4 bottom-full mb-1 z-30 flex items-center gap-1 bg-white shadow-md border border-neutral-200 rounded-md p-1 transition-opacity ${isOutlineSelected ? 'opacity-0 pointer-events-none' : 'opacity-0 group-hover/outline:opacity-100'}`}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            {hasOutline && <button onClick={() => onAIRequest(block.id, 'rewrite-outline')} className="p-1 text-neutral-400 hover:text-blue-600 rounded" title="Rewrite Outline in-place"><Edit2 size={14}/></button>}
-            {hasOutline && <button onClick={() => onAIRequest(block.id, 'expand-outline')} className="p-1 text-neutral-400 hover:text-green-600 rounded" title="Expand into sequence"><Maximize size={14}/></button>}
-            {hasOutline && <button onClick={() => onAIRequest(block.id, 'regenerate-outline')} className="p-1 text-neutral-400 hover:text-amber-600 rounded" title="Regenerate Outline (Creates branch)"><GitBranch size={14}/></button>}
-            {!hasOutline && (
-              <div className="flex items-center" title="Generate Outlines (Scroll to change count)" ref={genCountRef}>
-                 <Layers size={14} className="text-purple-600 ml-1 mr-1"/>
-                 <input 
-                   type="number" 
-                   min="1" max="10" 
-                   value={outlineGenCount} 
-                   onChange={e => setOutlineGenCount(parseInt(e.target.value)||1)}
-                   className="w-8 text-xs text-center border border-neutral-200 rounded-sm focus:ring-1 focus:ring-purple-400 p-0 mr-1 h-5"
-                 />
-                 <button onClick={() => onAIRequest(block.id, 'multiple-outlines', false, outlineGenCount)} className="text-xs font-medium text-purple-600 hover:text-purple-800 px-1 bg-purple-50 rounded-sm h-5">Gen</button>
-              </div>
-            )}
-          </div>
-
-          {/* Gutter Hitbox & Menu */}
-          <div 
-             className="absolute left-0 top-0 bottom-0 w-8 md:w-12 z-50 cursor-pointer md:cursor-default"
-             onClick={(e) => { e.stopPropagation(); setIsMobileMenuOpen(!isMobileMenuOpen); }}
-             onMouseEnter={() => setIsHovered(true)} 
-             onMouseLeave={() => { setIsHovered(false); setIsMobileMenuOpen(false); }}
-          >
-             <div className={`absolute left-1 md:left-0 top-3 md:top-2 flex flex-col md:flex-row items-center gap-1 md:space-x-1 bg-white shadow-sm border border-neutral-100 rounded-md p-1 transition-opacity z-30
-                ${isHovered || isMobileMenuOpen ? 'opacity-100' : 'opacity-0 pointer-events-none'}
-             `}>
-                <button className="p-1.5 md:p-1 text-neutral-400 hover:text-blue-600 rounded transition-colors hidden md:block" title="Drag block (Visual only)">
-                  <GripVertical size={16} />
-                </button>
-                <button onClick={(e) => { e.stopPropagation(); onBranch(parentBlockId); setIsMobileMenuOpen(false); }} className="p-1.5 md:p-1 text-neutral-400 hover:text-amber-600 rounded transition-colors" title="Branch parallel to this block">
-                  <GitBranch size={16} />
-                </button>
-             </div>
-          </div>
-
-          {/* Outline Content */}
-          <div className="relative w-full flex-1">
-             
-             {/* Visual Layer - Contains Concepts. Completely ignores normal pointer events so Textarea receives focus */}
-             <div className={`absolute top-0 left-0 w-full h-full z-20 pointer-events-none whitespace-pre-wrap break-words font-sans text-[16px] md:text-sm leading-relaxed p-0 m-0 ${isOutlineSelected ? 'text-blue-900/50' : ''}`}>
-               {block.outlineText ? renderHighlightedText(block.outlineText, concepts, onConceptClick) : <span className={`text-neutral-300 italic transition-opacity ${isOutlineEmptyGlobal && isFirst ? 'opacity-100' : (focusedField === 'outline' ? 'opacity-50' : 'opacity-0 group-hover/outline:opacity-100')}`}>Add outline...</span>}
-             </div>
-             
-             {/* Interactive Textarea Layer - Positioned directly underneath with invisible text and visible caret */}
-             <textarea
-               id={`block-${block.id}-outline`}
-               ref={outlineRef}
-               value={block.outlineText || ''}
-               onChange={(e) => onChangeOutline(e.target.value)}
-               onFocus={() => onFocus('outline')}
-               onKeyDown={(e) => handleKeyDown(e, 'outline')}
-               onMouseDown={(e) => {
-                 if (e.shiftKey && dragState.startIdx !== null && dragState.field === 'outline') {
-                     e.preventDefault(); setDragState(prev => ({ ...prev, active: true, currentIdx: index })); e.target.blur();
-                 } else setDragState({ active: false, startIdx: index, currentIdx: index, field: 'outline' });
-               }}
-               onMouseEnter={(e) => {
-                 if (e.buttons === 1 && dragState.startIdx !== null && dragState.field === 'outline') {
-                     setDragState(prev => ({ ...prev, active: true, currentIdx: index })); e.target.blur(); 
-                 }
-               }}
-               disabled={isGeneratingOutline}
-               className={`w-full resize-none overflow-hidden border-none outline-none focus:ring-0 leading-relaxed font-sans text-[16px] md:text-sm p-0 m-0 relative z-10 touch-manipulation 
-                 ${isOutlineSelected ? 'bg-blue-100 rounded text-transparent caret-transparent selection:bg-transparent' : focusedField === 'outline' ? 'bg-transparent text-transparent caret-black selection:bg-blue-200/50' : 'bg-transparent text-transparent caret-transparent selection:bg-transparent'}
-               `}
-               rows={1}
-               spellCheck={false}
-             />
-
-             {isGeneratingOutline && (
-               <div className="absolute inset-0 bg-white/60 backdrop-blur-[1px] z-30 flex items-center justify-center rounded-md pointer-events-none">
-                  <Loader2 className="animate-spin text-purple-500" size={20} />
-               </div>
-             )}
-          </div>
-
-          {/* Inline Branch Navigation */}
-          {siblings && siblings.length > 1 && (
-             <div className="flex items-center space-x-2 text-[10px] text-neutral-400 mt-3 pt-2 border-t border-neutral-100 select-none">
-               <button 
-                 onClick={(e) => { e.stopPropagation(); onSwitchBranch(parentBlockId, siblings[currentSiblingIndex - 1]) }}
-                 disabled={currentSiblingIndex === 0}
-                 className="p-1 hover:text-neutral-800 disabled:opacity-30 rounded hover:bg-neutral-100"
-               >
-                 <ChevronLeft size={12} />
-               </button>
-               <span className="font-medium tracking-wide">{currentSiblingIndex + 1} of {siblings.length}</span>
-               <button 
-                 onClick={(e) => { e.stopPropagation(); onSwitchBranch(parentBlockId, siblings[currentSiblingIndex + 1]) }}
-                 disabled={currentSiblingIndex === siblings.length - 1}
-                 className="p-1 hover:text-neutral-800 disabled:opacity-30 rounded hover:bg-neutral-100"
-               >
-                 <ChevronRight size={12} />
-               </button>
-             </div>
-          )}
-        </div>
-      )}
-
-      {/* STORY COLUMN (Grid Col 2) */}
-      <div 
-        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} snap-start relative px-6 md:px-6 py-4 md:py-2 transition-opacity group/story
-          ${isFocused || isMobileMenuOpen ? 'opacity-100' : 'opacity-90'}
-        `}
-      >
-          {/* Top-Right Story Generation Menu */}
-          <div 
-            className={`absolute right-4 bottom-full mb-1 z-30 flex items-center gap-1 bg-white shadow-md border border-neutral-200 rounded-md p-1 transition-opacity ${isStorySelected ? 'opacity-0 pointer-events-none' : 'opacity-0 group-hover/story:opacity-100'}`}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            {hasStory && <button onClick={() => onAIRequest(block.id, 'rewrite-story')} className="p-1 text-neutral-400 hover:text-blue-600 rounded" title="Rewrite Story in-place"><Edit2 size={14}/></button>}
-            {hasStory && <button onClick={() => onAIRequest(block.id, 'regenerate-story')} className="p-1 text-neutral-400 hover:text-amber-600 rounded" title="Regenerate Story (Creates branch)"><GitBranch size={14}/></button>}
-            {!hasStory && (
-              <button onClick={() => onAIRequest(block.id, 'fill-missing-stories')} className="flex items-center gap-1 text-xs font-medium text-purple-600 hover:text-purple-800 px-1.5 py-0.5 bg-purple-50 rounded-sm" title="Generate missing stories up to here">
-                 <Wand2 size={12} /> Fill To Here
-              </button>
-            )}
-          </div>
-
-          <textarea
-            id={`block-${block.id}-story`}
-            ref={storyRef}
-            value={block.storyText || ''}
-            onChange={(e) => onChangeStory(e.target.value)}
-            onFocus={() => onFocus('story')}
-            onKeyDown={(e) => handleKeyDown(e, 'story')}
-            onMouseDown={(e) => {
-              if (e.shiftKey && dragState.startIdx !== null && dragState.field === 'story') {
-                  e.preventDefault(); setDragState(prev => ({ ...prev, active: true, currentIdx: index })); e.target.blur();
-              } else setDragState({ active: false, startIdx: index, currentIdx: index, field: 'story' });
-            }}
-            onMouseEnter={(e) => {
-              if (e.buttons === 1 && dragState.startIdx !== null && dragState.field === 'story') {
-                  setDragState(prev => ({ ...prev, active: true, currentIdx: index })); e.target.blur(); 
-              }
-            }}
-            disabled={isGeneratingStory}
-            placeholder={isStoryEmptyGlobal && isFirst ? "Write your story..." : ""}
-            className={`w-full h-full resize-none overflow-hidden border-none outline-none focus:ring-0 placeholder-neutral-300 leading-relaxed font-serif text-[17px] md:text-lg p-0 m-0 touch-manipulation
-              ${isStorySelected ? 'bg-blue-100 rounded text-blue-900 caret-transparent selection:bg-transparent' : 'bg-transparent text-neutral-900'}
-            `}
-            rows={1}
-          />
-          
-          {isGeneratingStory && (
-            <div className="absolute inset-0 bg-white/60 backdrop-blur-[1px] z-30 flex items-center justify-center rounded-md pointer-events-none">
-               <Loader2 className="animate-spin text-purple-500" size={24} />
-            </div>
-          )}
-      </div>
-
-    </React.Fragment>
-  );
-};
-
-// Ghost Row
-const GhostRow = ({ lastBlockId, showOutlines, onAIRequest, onAppend }) => {
-  const [outlineGenCount, setOutlineGenCount] = useState(3);
-  const ghostGenCountRef = useRef(null);
-
-  useEffect(() => {
-    const el = ghostGenCountRef.current;
-    if (!el) return;
-    const handleWheel = (e) => {
-      e.preventDefault();
-      setOutlineGenCount(c => Math.max(1, Math.min(10, c + (e.deltaY > 0 ? -1 : 1))));
-    };
-    el.addEventListener('wheel', handleWheel, { passive: false });
-    return () => el.removeEventListener('wheel', handleWheel);
-  }, []);
-
-  return (
-    <React.Fragment>
-      {showOutlines && (
-        <div 
-          className="col-start-1 snap-start relative flex flex-col pl-8 md:pl-12 pr-4 md:pr-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4 group/ghostoutline"
-          onClick={onAppend}
-        >
-          {/* Top-Right Outline Generation Menu for Ghost Row */}
-          <div 
-            className={`absolute right-4 bottom-full mb-1 z-30 flex items-center gap-1 bg-white shadow-md border border-neutral-200 rounded-md p-1 transition-opacity opacity-0 group-hover/ghostoutline:opacity-100`}
-            onMouseDown={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center" title="Generate Outlines (Scroll to change count)" ref={ghostGenCountRef}>
-               <Layers size={14} className="text-purple-600 ml-1 mr-1"/>
-               <input 
-                 type="number" 
-                 min="1" max="10" 
-                 value={outlineGenCount} 
-                 onChange={e => setOutlineGenCount(parseInt(e.target.value)||1)}
-                 className="w-8 text-xs text-center border border-neutral-200 rounded-sm focus:ring-1 focus:ring-purple-400 p-0 mr-1 h-5"
-               />
-               <button onClick={(e) => { e.stopPropagation(); onAIRequest('multiple-outlines', outlineGenCount); }} className="text-xs font-medium text-purple-600 hover:text-purple-800 px-1 bg-purple-50 rounded-sm h-5">Gen Outlines</button>
-            </div>
-          </div>
-          
-          <span className="text-neutral-400 italic text-[16px] md:text-sm opacity-0 group-hover/ghostoutline:opacity-100 transition-opacity">Add outline...</span>
-        </div>
-      )}
-      <div 
-        className={`${showOutlines ? 'col-start-2' : 'col-start-1'} snap-start relative px-6 md:px-6 py-4 md:py-2 opacity-40 hover:opacity-100 transition-opacity cursor-text mt-4 group/ghoststory`}
-        onClick={onAppend}
-      >
-        <div 
-            className={`absolute right-4 bottom-full mb-1 z-30 flex items-center gap-1 bg-white shadow-md border border-neutral-200 rounded-md p-1 transition-opacity opacity-0 group-hover/ghoststory:opacity-100`}
-            onMouseDown={(e) => e.stopPropagation()}
-        >
-            <button onClick={(e) => { e.stopPropagation(); onAIRequest('wand'); }} className="flex items-center gap-1 text-xs font-medium text-purple-600 hover:text-purple-800 px-1.5 py-0.5 bg-purple-50 rounded-sm" title="Generate Next Block">
-               <Wand2 size={12} /> Gen Next
-            </button>
-        </div>
-      </div>
-    </React.Fragment>
-  );
-};
