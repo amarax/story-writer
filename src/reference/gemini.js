@@ -55,7 +55,7 @@ const getPathTo = (targetId, currentBlocks) => {
    return path;
 };
 
-// --- Single Editor Concepts Parser ---
+// --- Single Editor Concepts Parsers ---
 const parseConceptsText = (text) => {
   if (!text) return {};
   const blocks = text.split(/(?=^#\s+)/m).filter(b => b.trim());
@@ -92,6 +92,54 @@ const parseConceptsText = (text) => {
     newConcepts[id] = { id, index, name, aliases: [...new Set(aliases)], category, description: block.trim() };
   });
   return newConcepts;
+};
+
+// High-fidelity parser specifically for tracking live renaming transitions
+const parseDetailedConcepts = (text) => {
+    if (!text) return [];
+    const blocks = text.split(/(?=^#\s+)/m).filter(b => b.trim());
+    
+    return blocks.map((block, index) => {
+        const lines = block.split('\n');
+        const headerLine = lines[0] || '';
+        // Concept finalized if a newline is placed after the header
+        const hasNewlineAfterHeader = lines.length > 1; 
+        
+        let rawName = headerLine.replace(/^#\s*/, '');
+        
+        const tags = [];
+        const tagRegex = /#[a-zA-Z0-9_-]+/g;
+        let tagMatch;
+        while ((tagMatch = tagRegex.exec(headerLine)) !== null) {
+            tags.push(tagMatch[0]);
+        }
+        
+        const aliases = [];
+        const aliasBracketRegex = /@\[([^\]\n]+)(\]|$)/g; 
+        let match;
+        while ((match = aliasBracketRegex.exec(headerLine)) !== null) {
+            // Alias finalized if closing bracket is present
+            aliases.push({ text: match[1].trim(), finalized: match[2] === ']' });
+        }
+        
+        const aliasWordRegex = /@([a-zA-Z0-9_-]+)([\s]|$)/g;
+        while ((match = aliasWordRegex.exec(headerLine)) !== null) {
+            // Alias finalized if followed by space
+            aliases.push({ text: match[1].trim(), finalized: match[2].length > 0 });
+        }
+
+        let cleanName = rawName;
+        tags.forEach(t => cleanName = cleanName.replace(t, ''));
+        cleanName = cleanName.replace(/@\[[^\]\n]+(\]|$)/g, '');
+        cleanName = cleanName.replace(/@[a-zA-Z0-9_-]+/g, '');
+        cleanName = cleanName.trim();
+
+        return {
+            index,
+            name: { text: cleanName, finalized: hasNewlineAfterHeader },
+            aliases: aliases,
+        };
+    });
 };
 
 const getRelevantConceptsPrompt = (textToSearch, conceptsDict) => {
@@ -189,8 +237,8 @@ const DualColumnEditor = ({ activePath, onBlocksUpdate, concepts, showOutlines, 
         isSyncing: false
     });
 
-    // 1. Initial/External Render
-    useEffect(() => {
+    // 1. Initial/External Render & Flicker-Free Sync
+    useLayoutEffect(() => {
         const currentPathString = JSON.stringify(activePath.map(b => ({id: b.id, outlineText: b.outlineText, storyText: b.storyText})));
         
         if (isInternalUpdate.current) {
@@ -218,7 +266,9 @@ const DualColumnEditor = ({ activePath, onBlocksUpdate, concepts, showOutlines, 
         renderToDOM(storyRef.current, activePath, 'storyText');
         
         stateRef.current.prevIds = activePath.map(b => b.id);
-        setTimeout(syncHeights, 20);
+        
+        // Render instantly prior to browser paint to eliminate flicker
+        syncHeights(); 
     }, [activePath]);
 
     // 2. Height Sync
@@ -576,6 +626,7 @@ export default function StoryWriterApp() {
   const [viewingConceptVersion, setViewingConceptVersion] = useState(null);
   const [recentReviewChanges, setRecentReviewChanges] = useState(null);
   const conceptsTextareaRef = useRef(null);
+  const detailedConceptsRef = useRef([]);
 
   useEffect(() => {
     const saved = localStorage.getItem('storyWriterProject');
@@ -588,6 +639,7 @@ export default function StoryWriterApp() {
         }
         if (!parsed.conceptVersions) parsed.conceptVersions = [];
         setProjectData(parsed);
+        detailedConceptsRef.current = parseDetailedConcepts(parsed.conceptsText);
       } catch (e) {}
     }
   }, []);
@@ -595,6 +647,13 @@ export default function StoryWriterApp() {
   useEffect(() => {
     localStorage.setItem('storyWriterProject', JSON.stringify(projectData));
   }, [projectData]);
+
+  // Keep the detailed ref synchronized with external concept additions (e.g. via AI)
+  useEffect(() => {
+    if (!isUserTypingConcept.current) {
+        detailedConceptsRef.current = parseDetailedConcepts(projectData.conceptsText);
+    }
+  }, [projectData.conceptsText]);
 
   useEffect(() => {
     if (window.innerWidth < 768) setIsPanelOpen(false);
@@ -626,11 +685,141 @@ export default function StoryWriterApp() {
   const handleConceptsChange = (e) => {
     if (viewingConceptVersion) return; 
     isUserTypingConcept.current = true;
-    const newVisibleText = e.target.value;
-    setVisibleConceptsText(newVisibleText);
-    const newGlobal = conceptFilter ? newVisibleText + (hiddenConceptsText ? '\n\n' + hiddenConceptsText : '') : newVisibleText;
-    setProjectData(prev => ({ ...prev, conceptsText: newGlobal, concepts: parseConceptsText(newGlobal) }));
-    setTimeout(() => { isUserTypingConcept.current = false; }, 0);
+    
+    // Capture cursor state to prevent jumping when text programmatically changes
+    const textarea = e.target;
+    let cursorStart = textarea.selectionStart;
+    let cursorEnd = textarea.selectionEnd;
+
+    let newVisibleText = textarea.value;
+    let newGlobalText = conceptFilter ? newVisibleText + (hiddenConceptsText ? '\n\n' + hiddenConceptsText : '') : newVisibleText;
+    
+    // --- Live Rename Engine ---
+    const oldDetailed = detailedConceptsRef.current;
+    const newDetailed = parseDetailedConcepts(newGlobalText);
+    const renames = [];
+
+    // Proceed with rename mapping only if block count is stable
+    if (oldDetailed.length === newDetailed.length) {
+        for (let i = 0; i < oldDetailed.length; i++) {
+            const oldC = oldDetailed[i];
+            const newC = newDetailed[i];
+
+            // Primary Concept Name Rename Logic
+            if (oldC.name.finalized) {
+                newC.name.finalized = true; // Propagate finalization state forward
+                if (oldC.name.text !== newC.name.text && oldC.name.text.length > 0 && newC.name.text.length > 0) {
+                    renames.push({ old: oldC.name.text, new: newC.name.text });
+                }
+            }
+
+            // Alias Rename Logic
+            if (oldC.aliases.length === newC.aliases.length) {
+                for (let j = 0; j < oldC.aliases.length; j++) {
+                    const oldA = oldC.aliases[j];
+                    const newA = newC.aliases[j];
+                    if (oldA.finalized) {
+                        newA.finalized = true; // Propagate finalization state forward
+                        if (oldA.text !== newA.text && oldA.text.length > 0 && newA.text.length > 0) {
+                            renames.push({ old: oldA.text, new: newA.text });
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let updatedVisibleText = newVisibleText;
+    let updatedGlobalText = newGlobalText;
+    let newBlocks = { ...projectData.blocks };
+    let blocksChanged = false;
+
+    // Apply Live Block Updates
+    if (renames.length > 0) {
+        const escapeRegExp = (string) => string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        
+        // --- Prevent interference with active typing ---
+        // Isolates the exact line the user is typing on to prevent self-overwriting
+        const visibleLines = newVisibleText.split('\n');
+        const activeLineIndex = newVisibleText.substring(0, cursorStart).split('\n').length - 1;
+        let cursorShift = 0;
+
+        const processLinesArray = (linesArray, isActiveArray = false) => {
+            return linesArray.map((line, i) => {
+                if (isActiveArray && i === activeLineIndex) return line; // Skip active line completely
+                let newLine = line;
+                renames.forEach(({old: oldText, new: newText}) => {
+                    const regex = new RegExp(`\\b${escapeRegExp(oldText)}\\b`, 'g');
+                    newLine = newLine.replace(regex, newText);
+                });
+                if (isActiveArray && i < activeLineIndex) {
+                    // Track length changes above the cursor to prevent jumping
+                    cursorShift += (newLine.length - line.length); 
+                }
+                return newLine;
+            });
+        };
+
+        const updatedVisibleLines = processLinesArray(visibleLines, true);
+        updatedVisibleText = updatedVisibleLines.join('\n');
+        cursorStart += cursorShift;
+        cursorEnd += cursorShift;
+        
+        let updatedHiddenText = hiddenConceptsText;
+        if (hiddenConceptsText) {
+            const hiddenLines = hiddenConceptsText.split('\n');
+            updatedHiddenText = processLinesArray(hiddenLines, false).join('\n');
+        }
+        
+        updatedGlobalText = conceptFilter ? updatedVisibleText + (updatedHiddenText ? '\n\n' + updatedHiddenText : '') : updatedVisibleText;
+
+        // 2. Rename across all Outline and Story blocks
+        Object.keys(newBlocks).forEach(key => {
+            const block = newBlocks[key];
+            let changed = false;
+            let newOutline = block.outlineText;
+            let newStory = block.storyText;
+            
+            renames.forEach(({old: oldText, new: newText}) => {
+                const regex = new RegExp(`\\b${escapeRegExp(oldText)}\\b`, 'g');
+                if (newOutline) {
+                    const replaced = newOutline.replace(regex, newText);
+                    if (replaced !== newOutline) { newOutline = replaced; changed = true; }
+                }
+                if (newStory) {
+                    const replaced = newStory.replace(regex, newText);
+                    if (replaced !== newStory) { newStory = replaced; changed = true; }
+                }
+            });
+            
+            if (changed) {
+                newBlocks[key] = { ...block, outlineText: newOutline, storyText: newStory };
+                blocksChanged = true;
+            }
+        });
+        
+        detailedConceptsRef.current = parseDetailedConcepts(updatedGlobalText);
+        if (conceptFilter && updatedHiddenText !== hiddenConceptsText) {
+            setHiddenConceptsText(updatedHiddenText);
+        }
+    } else {
+        detailedConceptsRef.current = newDetailed;
+    }
+
+    setVisibleConceptsText(updatedVisibleText);
+    setProjectData(prev => ({ 
+        ...prev, 
+        conceptsText: updatedGlobalText, 
+        concepts: parseConceptsText(updatedGlobalText),
+        ...(blocksChanged ? { blocks: newBlocks } : {})
+    }));
+    
+    setTimeout(() => { 
+        if (renames.length > 0 && conceptsTextareaRef.current) {
+            conceptsTextareaRef.current.setSelectionRange(cursorStart, cursorEnd);
+        }
+        isUserTypingConcept.current = false; 
+    }, 0);
   };
 
   const getActivePath = useCallback(() => {
@@ -914,7 +1103,7 @@ export default function StoryWriterApp() {
         else if (generationType === 'outline') blocks[targetBlockIds[0]] = { ...blocks[targetBlockIds[0]], outlineText: response.outlineBeat || '' };
         else if (generationType === 'multiple-outlines') targetBlockIds.forEach((id, index) => blocks[id] = { ...blocks[id], outlineText: response.outlineBeats?.[index] || '' });
         
-        // --- Concept Database Auto-Update ---
+        // Concept Database Auto-Update integration
         let newConceptsText = prev.conceptsText || '';
         let conceptsDict = { ...prev.concepts };
         let conceptVersions = prev.conceptVersions ? [...prev.conceptVersions] : [];
@@ -1086,7 +1275,6 @@ export default function StoryWriterApp() {
   );
 }
 
-// Styling removed backgrounds/bolds to perfectly match native width
 const renderHighlightedText = (text, concepts, onConceptClick) => {
   if (!text) return null;
   const searchPhrases = [];
