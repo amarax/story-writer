@@ -40,7 +40,6 @@
 			const id = outlineNode.getAttribute('data-id');
 			if (!id || !visibleBlockIds.has(id)) continue;
 			const height = Math.max(outlineNode.offsetHeight, storyNode ? storyNode.offsetHeight : 0);
-			outlineNode.style.minHeight = `${height}px`;
 			if (storyNode) storyNode.style.minHeight = `${height}px`;
 		}
 	}
@@ -239,33 +238,34 @@
 	</style>
 
 	{#if showOutlines}
+		{@const textClass = "whitespace-pre-wrap font-sans text-[16px] leading-relaxed md:text-sm"}
 		<div class="pointer-events-none absolute bottom-0 top-0 z-0 hidden w-px bg-slate-200 md:block" style="left: max(250px, 33.333333%)"></div>
 
 		<div class="relative col-start-1 row-start-1 border-r border-slate-100 md:border-transparent">
-			<div class="pointer-events-none absolute inset-0 z-10">
+			<div class="{textClass} pointer-events-none absolute inset-0 z-10">
 				{#each activePath as block (block.id)}
 					<div data-id={block.id} class={`editor-block ${visibleBlockIds.has(block.id) ? '' : '!hidden'} text-slate-600`}>
 						{@html renderOutlineHighlightHtml(block.outlineText || '', concepts)}
 					</div>
 				{/each}
 			</div>
+			<!-- svelte-ignore a11y_no_static_element_interactions -->
 			<div
 				bind:this={outlineRef}
 				contenteditable
-				suppresscontenteditablewarning
 				data-col="outline"
 				oninput={() => handleInput(true)}
 				onkeydown={handleKeyDown}
-				class="relative z-0 outline-none whitespace-pre-wrap font-sans text-[16px] leading-relaxed text-transparent caret-slate-700 selection:bg-blue-200/50 md:text-sm"
+				class="{textClass} relative z-0 outline-none text-transparent caret-slate-700 selection:bg-blue-200/50"
 			></div>
 		</div>
 	{/if}
 
 	<div class={`${showOutlines ? 'col-start-2' : 'col-start-1'} row-start-1`}>
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
 		<div
 			bind:this={storyRef}
 			contenteditable
-			suppresscontenteditablewarning
 			data-col="story"
 			oninput={() => handleInput(false)}
 			onkeydown={handleKeyDown}
