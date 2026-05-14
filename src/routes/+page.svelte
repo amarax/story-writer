@@ -1,833 +1,766 @@
 <script>
-	// @ts-nocheck
-	import { onMount } from 'svelte';
+// @ts-nocheck
+import { onMount } from 'svelte';
+import DualColumnEditor from '$lib/story/components/DualColumnEditor.svelte';
+import PhysicsGraph from '$lib/story/components/PhysicsGraph.svelte';
+import TimelineSlider from '$lib/story/components/TimelineSlider.svelte';
+import TabButton from '$lib/story/components/TabButton.svelte';
+import Toast from '$lib/story/components/Toast.svelte';
+import { DEFAULT_STATE, CONCEPTS_SCHEMA, GENERATING_DEFAULT } from '$lib/story/constants/state.js';
+import { parseConceptsText, getRelevantConceptsPrompt } from '$lib/story/concepts.js';
+import { createNewBlock, findParent, getActivePath, getPathTo } from '$lib/story/blocks.js';
+import { generateId } from '$lib/story/id.js';
+import { extractTimelineOrder, computeVisibleBlockIds, filterConceptsByRange } from '$lib/story/timeline.js';
+import { generateAIResponseSafe } from '$lib/story/services/aiService.js';
+import { normalizeImportedProject, triggerExport } from '$lib/story/io.js';
 
-	let theme = $state('dark');
-	let sidebarOpen = $state(false);
-	let sidebarTab = $state('outline');
+let projectData = $state(DEFAULT_STATE);
+let mainView = $state('story');
+let activeTab = $state('concepts');
+let generatingState = $state(GENERATING_DEFAULT);
+let isReviewingConcepts = $state(false);
+let showOutlines = $state(true);
+let isPanelOpen = $state(true);
+let timeRange = $state([0, 0]);
+let toast = $state(null);
+let conceptFilter = $state('');
+let hiddenConceptsText = $state('');
+let visibleConceptsText = $state('');
+let viewingConceptVersion = $state(null);
+	let conceptsTextareaRef = $state();
 
-	let storyEditorMode = $state('rich');
-	let storyHtml = $state('<p>Start your story here...</p>');
-	let storyMarkdown = $state('Start your story here...');
-	let storyInitialHtml = $state('<p>Start your story here...</p>');
-	let storyEditorKey = $state(0);
+let activePath = $derived(getActivePath(projectData.blocks, projectData.rootId));
+let isTimeRangeActive = $derived(
+projectData.timelineOrder.length > 1 &&
+(timeRange[0] !== 0 || timeRange[1] !== projectData.timelineOrder.length - 1)
+);
+let visibleBlockIds = $derived(
+computeVisibleBlockIds(activePath, projectData.timelineOrder, timeRange, isTimeRangeActive)
+);
+let filteredConceptsText = $derived(
+isTimeRangeActive
+? filterConceptsByRange(projectData.conceptsText, projectData.timelineOrder, timeRange)
+: null
+);
 
-	let llmInstruction = $state('');
-	let llmOutput = $state('');
+function showToast(message) {
+toast = message;
+setTimeout(() => {
+if (toast === message) toast = null;
+}, 4000);
+}
 
-	let concepts = $state([
-		{
-			id: crypto.randomUUID(),
-			name: 'Elara Voss',
-			type: 'character',
-			tags: ['protagonist', 'pilot'],
-			descriptionHtml: '<p>A stubborn pilot who refuses to leave anyone behind.</p>',
-			descriptionMarkdown: 'A stubborn pilot who refuses to leave anyone behind.',
-			relatedConceptIds: []
-		},
-		{
-			id: crypto.randomUUID(),
-			name: 'The Glass Expanse',
-			type: 'location',
-			tags: ['desert', 'ancient'],
-			descriptionHtml: '<p>A crystalline wasteland that amplifies whispered memories.</p>',
-			descriptionMarkdown: 'A crystalline wasteland that amplifies whispered memories.',
-			relatedConceptIds: []
-		}
-	]);
+onMount(() => {
+try {
+const saved = localStorage.getItem('storyWriterProject');
+if (saved) {
+const parsed = normalizeImportedProject(JSON.parse(saved));
+if (parsed) {
+projectData = parsed;
+if (parsed.timelineOrder.length > 0) timeRange = [0, parsed.timelineOrder.length - 1];
+}
+}
+} catch {
+showToast('Could not load saved project state.');
+}
+if (window.innerWidth < 768) isPanelOpen = false;
+});
 
-	let conceptFilter = $state('');
-	let tagFilter = $state('');
+$effect(() => {
+localStorage.setItem('storyWriterProject', JSON.stringify(projectData));
+});
 
-	let conceptFormOpen = $state(false);
-	let conceptFormMode = $state('rich');
-	let editingConceptId = $state(null);
-	let conceptName = $state('');
-	let conceptType = $state('character');
-	let conceptTags = $state('');
-	let conceptDescriptionHtml = $state('<p></p>');
-	let conceptDescriptionMarkdown = $state('');
-	let conceptRelatedIds = $state([]);
+$effect(() => {
+const nextOrder = extractTimelineOrder(activePath, projectData.conceptsText, projectData.timelineOrder);
+if (nextOrder.length !== projectData.timelineOrder.length) {
+projectData = { ...projectData, timelineOrder: nextOrder };
+timeRange = [timeRange[0], Math.max(0, nextOrder.length - 1)];
+}
+});
 
-	let outlineItems = $state([
-		{
-			id: crypto.randomUUID(),
-			title: 'Inciting Incident',
-			kind: 'beat',
-			visible: true,
-			contentHtml: '<p>Elara receives a distress signal from an impossible source.</p>',
-			contentMarkdown: 'Elara receives a distress signal from an impossible source.'
-		},
-		{
-			id: crypto.randomUUID(),
-			title: 'Crossing The Expanse',
-			kind: 'event',
-			visible: true,
-			contentHtml: '<p>The crew enters the Glass Expanse and starts hearing old regrets.</p>',
-			contentMarkdown: 'The crew enters the Glass Expanse and starts hearing old regrets.'
-		}
-	]);
+$effect(() => {
+const baseText = isTimeRangeActive
+? filteredConceptsText
+: viewingConceptVersion
+? projectData.conceptVersions?.find((v) => v.id === viewingConceptVersion)?.text || ''
+: projectData.conceptsText || '';
+const lowerFilter = conceptFilter.toLowerCase();
+if (!lowerFilter) {
+visibleConceptsText = baseText;
+hiddenConceptsText = '';
+return;
+}
+const blocks = baseText.split(/(?=^#\s+)/m).filter((b) => b.trim());
+const visible = [];
+const hidden = [];
+for (const block of blocks) {
+if (block.toLowerCase().includes(lowerFilter)) visible.push(block.trimEnd());
+else hidden.push(block.trimEnd());
+}
+visibleConceptsText = visible.join('\n\n');
+hiddenConceptsText = hidden.join('\n\n');
+});
 
-	let newOutlineTitle = $state('');
-	let newOutlineKind = $state('beat');
-	let showInlineOutline = $state(true);
+$effect(() => {
+if (!conceptsTextareaRef || activeTab !== 'concepts') return;
+conceptsTextareaRef.style.height = '0px';
+conceptsTextareaRef.style.height = `${Math.max(conceptsTextareaRef.scrollHeight, 300)}px`;
+});
 
-	const conceptTypes = ['character', 'location', 'item', 'event', 'idea', 'faction', 'custom'];
-	const outlineKinds = ['beat', 'event', 'chapter', 'act', 'note'];
+function updateBlocksFromEditor(event) {
+const newBlocksArray = event.detail.blocks;
+projectData = ((prev) => {
+const blocks = { ...prev.blocks };
+for (const block of newBlocksArray) {
+if (!blocks[block.id]) {
+blocks[block.id] = createNewBlock(block.outline, block.story);
+blocks[block.id].id = block.id;
+} else {
+blocks[block.id].outlineText = block.outline;
+blocks[block.id].storyText = block.story;
+}
+}
+for (let i = 0; i < newBlocksArray.length - 1; i += 1) {
+const current = blocks[newBlocksArray[i].id];
+const nextId = newBlocksArray[i + 1].id;
+if (!current.childrenIds.includes(nextId)) {
+current.childrenIds = [nextId, ...current.childrenIds.filter((id) => id !== nextId)];
+}
+current.activeChildId = nextId;
+}
+if (newBlocksArray.length > 0) {
+const lastId = newBlocksArray[newBlocksArray.length - 1].id;
+const idx = activePath.findIndex((pathBlock) => pathBlock.id === lastId);
+if (idx === activePath.length - 1) {
+blocks[lastId].activeChildId = null;
+blocks[lastId].childrenIds = [];
+}
+}
+return { ...prev, blocks };
+})(projectData);
+}
 
-	onMount(() => {
-		const savedTheme = localStorage.getItem('story-writer-theme');
-		if (savedTheme === 'light' || savedTheme === 'dark') {
-			theme = savedTheme;
-		}
-		applyTheme();
-		storyInitialHtml = storyHtml;
-	});
+function handleAppendNewBlock(event) {
+const fieldToFocus = event?.detail?.field || 'story';
+const lastBlock = activePath[activePath.length - 1];
+if (!lastBlock) return;
+const newId = generateId();
+projectData = ((prev) => {
+const blocks = { ...prev.blocks };
+blocks[newId] = createNewBlock();
+blocks[newId].id = newId;
+blocks[lastBlock.id].childrenIds = [newId];
+blocks[lastBlock.id].activeChildId = newId;
+return { ...prev, blocks };
+})(projectData);
 
-	function applyTheme() {
-		document.documentElement.classList.toggle('dark', theme === 'dark');
-		localStorage.setItem('story-writer-theme', theme);
-	}
+setTimeout(() => {
+const selector = fieldToFocus === 'outline' ? '[data-col="outline"]' : '[data-col="story"]';
+const container = document.querySelector(selector);
+if (!container || !container.lastChild) return;
+const range = document.createRange();
+const selection = window.getSelection();
+range.setStart(container.lastChild, 0);
+range.collapse(true);
+selection.removeAllRanges();
+selection.addRange(range);
+container.focus();
+}, 50);
+}
 
-	function toggleTheme() {
-		theme = theme === 'dark' ? 'light' : 'dark';
-		applyTheme();
-	}
+function handleConceptsChange(event) {
+if (viewingConceptVersion || isTimeRangeActive) return;
+const nextVisible = event.currentTarget.value;
+const nextGlobal = conceptFilter
+? `${nextVisible}${hiddenConceptsText ? `\n\n${hiddenConceptsText}` : ''}`
+: nextVisible;
+visibleConceptsText = nextVisible;
+projectData = {
+...projectData,
+conceptsText: nextGlobal,
+concepts: parseConceptsText(nextGlobal)
+};
+}
 
-	function htmlToMarkdown(html) {
-		return html
-			.replace(/<br\s*\/?>/gi, '\n')
-			.replace(/<\/p>/gi, '\n\n')
-			.replace(/<[^>]*>/g, '')
-			.replace(/&nbsp;/g, ' ')
-			.trim();
-	}
+function handleAddConcept() {
+if (viewingConceptVersion || isTimeRangeActive) return;
+if (conceptFilter) conceptFilter = '';
+const nextText = `${(projectData.conceptsText || '').trimEnd()}\n\n# New Concept\n`;
+projectData = {
+...projectData,
+conceptsText: nextText,
+concepts: parseConceptsText(nextText)
+};
+activeTab = 'concepts';
+setTimeout(() => {
+if (!conceptsTextareaRef) return;
+conceptsTextareaRef.focus();
+const len = conceptsTextareaRef.value.length;
+conceptsTextareaRef.setSelectionRange(len, len);
+conceptsTextareaRef.parentElement?.parentElement?.scrollTo({
+top: conceptsTextareaRef.scrollHeight,
+behavior: 'smooth'
+});
+}, 100);
+}
 
-	function markdownToHtml(markdown) {
-		const escaped = markdown
-			.replace(/&/g, '&amp;')
-			.replace(/</g, '&lt;')
-			.replace(/>/g, '&gt;');
-		return escaped
-			.split(/\n{2,}/)
-			.map((paragraph) => `<p>${paragraph.replace(/\n/g, '<br>')}</p>`)
-			.join('');
-	}
+async function handleReviewConcepts() {
+isReviewingConcepts = true;
+const fullStory = activePath.map((b) => b.storyText).filter(Boolean).join('\n\n');
+const prompt = `Review the current Concept Database against the provided Story Text.\n\nStory Text:\n${fullStory || '(Story is currently empty)'}\n\nCurrent Concept Database:\n${projectData.conceptsText || '(Database is currently empty)'}`;
+const schema = {
+type: 'OBJECT',
+properties: {
+reviewedConcepts: {
+type: 'ARRAY',
+items: {
+type: 'OBJECT',
+properties: {
+name: { type: 'STRING' },
+description: { type: 'STRING' },
+category: { type: 'STRING' },
+aliases: { type: 'ARRAY', items: { type: 'STRING' } }
+},
+required: ['name', 'description']
+}
+}
+},
+required: ['reviewedConcepts']
+};
 
-	function switchStoryEditorMode(nextMode) {
-		if (nextMode === storyEditorMode) return;
-		if (nextMode === 'markdown') {
-			storyMarkdown = htmlToMarkdown(storyHtml);
-		} else {
-			storyHtml = markdownToHtml(storyMarkdown);
-			storyInitialHtml = storyHtml;
-			storyEditorKey += 1;
-		}
-		storyEditorMode = nextMode;
-	}
+const response = await generateAIResponseSafe(
+projectData.apiKey || '',
+prompt,
+'You are a precise narrative consistency assistant.',
+schema
+);
 
-	function syncStoryFromRichText(event) {
-		storyHtml = event.currentTarget.innerHTML;
-	}
+if (response?.error) {
+showToast(response.error);
+isReviewingConcepts = false;
+return;
+}
 
-	function openNewConceptForm() {
-		editingConceptId = null;
-		conceptName = '';
-		conceptType = 'character';
-		conceptTags = '';
-		conceptDescriptionHtml = '<p></p>';
-		conceptDescriptionMarkdown = '';
-		conceptRelatedIds = [];
-		conceptFormMode = 'rich';
-		conceptFormOpen = true;
-	}
+if (response && Array.isArray(response.reviewedConcepts)) {
+const nextConceptsText = response.reviewedConcepts
+.map((concept) => {
+let text = `# ${concept.name}\n${concept.description}`;
+if (concept.category) text += ` #${concept.category.replace(/\s+/g, '_')}`;
+if (concept.aliases && concept.aliases.length > 0) {
+text += ` ${concept.aliases.map((alias) => (alias.includes(' ') ? `@[${alias}]` : `@${alias}`)).join(' ')}`;
+}
+return text;
+})
+.join('\n\n');
 
-	function openEditConceptForm(concept) {
-		editingConceptId = concept.id;
-		conceptName = concept.name;
-		conceptType = concept.type;
-		conceptTags = concept.tags.join(', ');
-		conceptDescriptionHtml = concept.descriptionHtml;
-		conceptDescriptionMarkdown = concept.descriptionMarkdown;
-		conceptRelatedIds = [...concept.relatedConceptIds];
-		conceptFormMode = 'rich';
-		conceptFormOpen = true;
-	}
+const snapshot = {
+id: generateId(),
+timestamp: Date.now(),
+text: nextConceptsText,
+changes: { added: [], edited: [], deleted: [] }
+};
 
-	function toggleConceptFormMode(nextMode) {
-		if (nextMode === conceptFormMode) return;
-		if (nextMode === 'markdown') {
-			conceptDescriptionMarkdown = htmlToMarkdown(conceptDescriptionHtml);
-		} else {
-			conceptDescriptionHtml = markdownToHtml(conceptDescriptionMarkdown);
-		}
-		conceptFormMode = nextMode;
-	}
+projectData = {
+...projectData,
+conceptsText: nextConceptsText,
+concepts: parseConceptsText(nextConceptsText),
+conceptVersions: [snapshot, ...(projectData.conceptVersions || [])]
+};
+viewingConceptVersion = null;
+conceptFilter = '';
+}
+isReviewingConcepts = false;
+}
 
-	function toggleRelatedConcept(id) {
-		if (conceptRelatedIds.includes(id)) {
-			conceptRelatedIds = conceptRelatedIds.filter((existingId) => existingId !== id);
-			return;
-		}
-		conceptRelatedIds = [...conceptRelatedIds, id];
-	}
+async function handleAIGeneration(event) {
+const blockId = event.detail.id;
+let reqMode = event.detail.type || 'story-shortcut';
+const count = event.detail.count || 3;
+if (generatingState.ids.length > 0) return;
 
-	function saveConcept() {
-		const cleanName = conceptName.trim();
-		if (!cleanName) return;
+const sysPrompt = [
+'You are a professional fiction writing assistant.',
+projectData.guides.overall ? `Overall Guide:\n${projectData.guides.overall}` : '',
+projectData.guides.chapter ? `Chapter Guide:\n${projectData.guides.chapter}` : ''
+]
+.filter(Boolean)
+.join('\n\n');
 
-		if (conceptFormMode === 'rich') {
-			conceptDescriptionMarkdown = htmlToMarkdown(conceptDescriptionHtml);
-		} else {
-			conceptDescriptionHtml = markdownToHtml(conceptDescriptionMarkdown);
-		}
+let blocks = { ...projectData.blocks };
+const sourceBlock = blocks[blockId];
+if (!sourceBlock) return;
+const currentParentId = findParent(blockId, blocks)?.id || null;
+let targetBlockIds = [];
+let generationType = 'both';
+let promptContextPath = [];
+let promptTargetOutline = '';
+let textToRewrite = '';
 
-		const nextConcept = {
-			id: editingConceptId ?? crypto.randomUUID(),
-			name: cleanName,
-			type: conceptType,
-			tags: conceptTags
-				.split(',')
-				.map((tag) => tag.trim())
-				.filter(Boolean),
-			descriptionHtml: conceptDescriptionHtml,
-			descriptionMarkdown: conceptDescriptionMarkdown,
-			relatedConceptIds: conceptRelatedIds
-		};
+if (reqMode === 'rewrite-outline' || reqMode === 'rewrite-story') {
+targetBlockIds = [blockId];
+generationType = reqMode;
+promptContextPath = getPathTo(blockId, blocks).slice(0, -1);
+textToRewrite = reqMode === 'rewrite-outline' ? sourceBlock.outlineText : sourceBlock.storyText;
+} else if (reqMode === 'regenerate-outline' || reqMode === 'regenerate-story') {
+if (!currentParentId) {
+showToast('Cannot branch the root block.');
+return;
+}
+const newBlock = createNewBlock(reqMode === 'regenerate-story' ? sourceBlock.outlineText : '', '');
+blocks[newBlock.id] = newBlock;
+blocks[currentParentId] = {
+...blocks[currentParentId],
+childrenIds: [...blocks[currentParentId].childrenIds, newBlock.id],
+activeChildId: newBlock.id
+};
+targetBlockIds = [newBlock.id];
+generationType = reqMode === 'regenerate-outline' ? 'outline' : 'story';
+promptTargetOutline = reqMode === 'regenerate-story' ? sourceBlock.outlineText : '';
+promptContextPath = getPathTo(currentParentId, blocks);
+} else if (reqMode === 'multiple-outlines') {
+generationType = 'multiple-outlines';
+let firstTargetId = sourceBlock.id;
+if (sourceBlock.outlineText || sourceBlock.storyText) {
+const newBlock = createNewBlock('', '');
+newBlock.childrenIds = [...sourceBlock.childrenIds];
+newBlock.activeChildId = sourceBlock.activeChildId;
+blocks[newBlock.id] = newBlock;
+if (currentParentId) {
+blocks[currentParentId] = {
+...blocks[currentParentId],
+childrenIds: [...blocks[currentParentId].childrenIds, newBlock.id],
+activeChildId: newBlock.id
+};
+firstTargetId = newBlock.id;
+}
+}
+targetBlockIds = [firstTargetId];
+let chainParent = firstTargetId;
+for (let i = 1; i < count; i += 1) {
+const nextBlock = createNewBlock('', '');
+nextBlock.childrenIds = [...blocks[chainParent].childrenIds];
+nextBlock.activeChildId = blocks[chainParent].activeChildId;
+blocks[nextBlock.id] = nextBlock;
+blocks[chainParent] = {
+...blocks[chainParent],
+childrenIds: [nextBlock.id],
+activeChildId: nextBlock.id
+};
+chainParent = nextBlock.id;
+targetBlockIds.push(nextBlock.id);
+}
+promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
+} else {
+const hasOutline = !!sourceBlock.outlineText?.trim();
+const hasStory = !!sourceBlock.storyText?.trim();
+if (reqMode === 'outline-shortcut') {
+if (!hasOutline) {
+targetBlockIds = [sourceBlock.id];
+generationType = 'outline';
+promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
+} else {
+const newBlock = createNewBlock('', '');
+newBlock.childrenIds = [...sourceBlock.childrenIds];
+newBlock.activeChildId = sourceBlock.activeChildId;
+blocks[newBlock.id] = newBlock;
+if (currentParentId) {
+blocks[currentParentId] = {
+...blocks[currentParentId],
+childrenIds: [...blocks[currentParentId].childrenIds, newBlock.id],
+activeChildId: newBlock.id
+};
+targetBlockIds = [newBlock.id];
+} else {
+targetBlockIds = [sourceBlock.id];
+}
+generationType = 'outline';
+promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
+}
+} else {
+if (!hasStory) {
+targetBlockIds = [sourceBlock.id];
+generationType = hasOutline ? 'story' : 'both';
+promptTargetOutline = hasOutline ? sourceBlock.outlineText : '';
+promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
+} else {
+const newBlock = createNewBlock(sourceBlock.outlineText || '', '');
+newBlock.childrenIds = [...sourceBlock.childrenIds];
+newBlock.activeChildId = sourceBlock.activeChildId;
+blocks[newBlock.id] = newBlock;
+if (currentParentId) {
+blocks[currentParentId] = {
+...blocks[currentParentId],
+childrenIds: [...blocks[currentParentId].childrenIds, newBlock.id],
+activeChildId: newBlock.id
+};
+targetBlockIds = [newBlock.id];
+} else {
+targetBlockIds = [sourceBlock.id];
+}
+generationType = hasOutline ? 'story' : 'both';
+promptTargetOutline = hasOutline ? sourceBlock.outlineText : '';
+promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
+}
+}
+}
 
-		if (editingConceptId) {
-			concepts = concepts.map((concept) => (concept.id === editingConceptId ? nextConcept : concept));
-		} else {
-			concepts = [nextConcept, ...concepts];
-		}
+generatingState = { ids: targetBlockIds, type: generationType };
+projectData = { ...projectData, blocks };
 
-		conceptFormOpen = false;
-	}
+const contextText = promptContextPath
+.slice(-10)
+.map((block) => `Outline: ${block.outlineText || 'None'}\nStory: ${block.storyText || 'None'}`)
+.join('\n\n---\n\n');
 
-	function deleteConcept(id) {
-		concepts = concepts.filter((concept) => concept.id !== id);
-	}
+let prompt = '';
+let schema = {};
+if (generationType === 'rewrite-outline') {
+prompt = `Rewrite outline beat.\nContext:\n${contextText}\n\nBeat:\n${textToRewrite}`;
+schema = {
+type: 'OBJECT',
+properties: { outlineBeat: { type: 'STRING' }, newConcepts: CONCEPTS_SCHEMA },
+required: ['outlineBeat', 'newConcepts']
+};
+} else if (generationType === 'rewrite-story') {
+prompt = `Rewrite story paragraph.\nContext:\n${contextText}\n\nParagraph:\n${textToRewrite}`;
+schema = {
+type: 'OBJECT',
+properties: { text: { type: 'STRING' }, newConcepts: CONCEPTS_SCHEMA },
+required: ['text', 'newConcepts']
+};
+} else if (generationType === 'story') {
+prompt = `Write story text for target outline beat.\nContext:\n${contextText}\n\nTarget Beat:\n${promptTargetOutline}`;
+schema = {
+type: 'OBJECT',
+properties: { text: { type: 'STRING' }, newConcepts: CONCEPTS_SCHEMA },
+required: ['text', 'newConcepts']
+};
+} else if (generationType === 'both') {
+prompt = `Write next block outline and story.\nContext:\n${contextText}`;
+schema = {
+type: 'OBJECT',
+properties: {
+outlineBeat: { type: 'STRING' },
+text: { type: 'STRING' },
+newConcepts: CONCEPTS_SCHEMA
+},
+required: ['outlineBeat', 'text', 'newConcepts']
+};
+} else if (generationType === 'outline') {
+prompt = `Write next outline beat.\nContext:\n${contextText}`;
+schema = {
+type: 'OBJECT',
+properties: { outlineBeat: { type: 'STRING' }, newConcepts: CONCEPTS_SCHEMA },
+required: ['outlineBeat', 'newConcepts']
+};
+} else if (generationType === 'multiple-outlines') {
+prompt = `Generate next ${targetBlockIds.length} outline beats.\nContext:\n${contextText}`;
+schema = {
+type: 'OBJECT',
+properties: { outlineBeats: { type: 'ARRAY', items: { type: 'STRING' } }, newConcepts: CONCEPTS_SCHEMA },
+required: ['outlineBeats', 'newConcepts']
+};
+}
 
-	function filteredConcepts() {
-		const text = conceptFilter.trim().toLowerCase();
-		const tag = tagFilter.trim().toLowerCase();
-		return concepts.filter((concept) => {
-			const nameMatch = !text || concept.name.toLowerCase().includes(text);
-			const tagMatch =
-				!tag || concept.tags.some((conceptTag) => conceptTag.toLowerCase().includes(tag));
-			return nameMatch && tagMatch;
-		});
-	}
+prompt += getRelevantConceptsPrompt(contextText, projectData.concepts);
+const response = await generateAIResponseSafe(projectData.apiKey || '', prompt, sysPrompt, schema);
+if (response?.error) {
+showToast(response.error);
+generatingState = { ids: [], type: null };
+return;
+}
 
-	function addOutlineItem() {
-		const title = newOutlineTitle.trim();
-		if (!title) return;
+projectData = ((prev) => {
+const nextBlocks = { ...prev.blocks };
+if (generationType === 'rewrite-outline') {
+nextBlocks[targetBlockIds[0]] = {
+...nextBlocks[targetBlockIds[0]],
+outlineText: response.outlineBeat || ''
+};
+} else if (generationType === 'rewrite-story' || generationType === 'story') {
+nextBlocks[targetBlockIds[0]] = { ...nextBlocks[targetBlockIds[0]], storyText: response.text || '' };
+} else if (generationType === 'both') {
+nextBlocks[targetBlockIds[0]] = {
+...nextBlocks[targetBlockIds[0]],
+outlineText: response.outlineBeat || '',
+storyText: response.text || ''
+};
+} else if (generationType === 'outline') {
+nextBlocks[targetBlockIds[0]] = {
+...nextBlocks[targetBlockIds[0]],
+outlineText: response.outlineBeat || ''
+};
+} else if (generationType === 'multiple-outlines') {
+targetBlockIds.forEach((id, index) => {
+nextBlocks[id] = {
+...nextBlocks[id],
+outlineText: response.outlineBeats?.[index] || ''
+};
+});
+}
 
-		outlineItems = [
-			...outlineItems,
-			{
-				id: crypto.randomUUID(),
-				title,
-				kind: newOutlineKind,
-				visible: true,
-				contentHtml: '<p></p>',
-				contentMarkdown: ''
-			}
-		];
+let conceptsText = prev.conceptsText || '';
+let concepts = { ...prev.concepts };
+let conceptVersions = [...(prev.conceptVersions || [])];
+const addedNames = [];
+if (Array.isArray(response.newConcepts)) {
+for (const concept of response.newConcepts) {
+if (!concept?.name) continue;
+const conceptId = concept.name.toLowerCase().trim();
+const exists = Object.values(concepts).some(
+(existing) =>
+existing.name.toLowerCase() === conceptId ||
+existing.aliases?.some((alias) => alias.toLowerCase() === conceptId)
+);
+if (exists) continue;
+addedNames.push(concept.name);
+let append = `\n\n# ${concept.name}\n${concept.description || ''}`;
+if (concept.category) append += ` #${concept.category.replace(/\s+/g, '_')}`;
+conceptsText += append;
+}
+}
+if (addedNames.length > 0) {
+conceptsText = conceptsText.trimStart();
+concepts = parseConceptsText(conceptsText);
+const snapshot = {
+id: generateId(),
+timestamp: Date.now(),
+text: conceptsText,
+changes: { added: addedNames, edited: [], deleted: [] }
+};
+conceptVersions = [snapshot, ...conceptVersions];
+}
 
-		newOutlineTitle = '';
-		newOutlineKind = 'beat';
-	}
+return {
+...prev,
+blocks: nextBlocks,
+...(addedNames.length > 0 ? { conceptsText, concepts, conceptVersions } : {})
+};
+})(projectData);
 
-	function removeOutlineItem(id) {
-		outlineItems = outlineItems.filter((item) => item.id !== id);
-	}
+generatingState = { ids: [], type: null };
+}
 
-	function moveOutlineItem(index, direction) {
-		const nextIndex = index + direction;
-		if (nextIndex < 0 || nextIndex >= outlineItems.length) return;
+function handleConceptClick(event) {
+const conceptId = event?.detail?.id;
+if (!conceptId) return;
+const concept = projectData.concepts[conceptId];
+if (!concept) return;
+conceptFilter = concept.name;
+activeTab = 'concepts';
+if (!isPanelOpen) isPanelOpen = true;
+}
 
-		const copy = [...outlineItems];
-		const [moved] = copy.splice(index, 1);
-		copy.splice(nextIndex, 0, moved);
-		outlineItems = copy;
-	}
+function exportData() {
+triggerExport(projectData);
+}
 
-	function toggleOutlineVisibility(id) {
-		outlineItems = outlineItems.map((item) =>
-			item.id === id ? { ...item, visible: !item.visible } : item
-		);
-	}
+function importData(event) {
+const file = event.target.files?.[0];
+if (!file) return;
+const reader = new FileReader();
+reader.onload = (loadEvent) => {
+try {
+const parsed = normalizeImportedProject(JSON.parse(loadEvent.target.result));
+if (!parsed) {
+showToast('Invalid project file.');
+return;
+}
+projectData = parsed;
+timeRange = parsed.timelineOrder.length > 0 ? [0, parsed.timelineOrder.length - 1] : [0, 0];
+} catch {
+showToast('Error parsing JSON file.');
+}
+};
+reader.readAsText(file);
+}
 
-	function syncOutlineContent(id, value, mode) {
-		outlineItems = outlineItems.map((item) => {
-			if (item.id !== id) return item;
-			if (mode === 'rich') {
-				return { ...item, contentHtml: value, contentMarkdown: htmlToMarkdown(value) };
-			}
-			return { ...item, contentMarkdown: value, contentHtml: markdownToHtml(value) };
-		});
-	}
-
-	function relevantConcepts() {
-		const storyText = `${htmlToMarkdown(storyHtml)} ${outlineItems
-			.map((item) => item.title + ' ' + item.contentMarkdown)
-			.join(' ')}`.toLowerCase();
-
-		return concepts
-			.map((concept) => {
-				const nameMatches = (storyText.match(new RegExp(concept.name.toLowerCase(), 'g')) || []).length;
-				const tagMatches = concept.tags.reduce((sum, tag) => {
-					return sum + (storyText.includes(tag.toLowerCase()) ? 1 : 0);
-				}, 0);
-				return { concept, score: nameMatches + tagMatches };
-			})
-			.filter((entry) => entry.score > 0)
-			.sort((a, b) => b.score - a.score)
-			.slice(0, 5);
-	}
-
-	function mockLlmRequest() {
-		const suggestions = relevantConcepts();
-		const suggestionText = suggestions.length
-			? suggestions.map((entry) => entry.concept.name).join(', ')
-			: 'none identified';
-		llmOutput = `LLM request prepared. Instruction: "${llmInstruction.trim() || 'Continue naturally.'}". Relevant concepts: ${suggestionText}.`;
-	}
-
-	let visibleOutlineItems = $derived(outlineItems.filter((item) => item.visible));
+function handleTimelineReorder(event) {
+const { sourceIndex, targetIndex } = event.detail;
+const order = [...projectData.timelineOrder];
+const [moved] = order.splice(sourceIndex, 1);
+order.splice(targetIndex, 0, moved);
+projectData = { ...projectData, timelineOrder: order };
+}
 </script>
 
 <svelte:head>
-	<title>Story Writer</title>
-	<link rel="preconnect" href="https://fonts.googleapis.com" />
-	<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin="anonymous" />
-	<link
-		href="https://fonts.googleapis.com/css2?family=Manrope:wght@400;500;600;700&family=Source+Serif+4:opsz,wght@8..60,400;8..60,500;8..60,600&display=swap"
-		rel="stylesheet"
-	/>
+<title>{projectData.title || 'Story Writer'}</title>
 </svelte:head>
 
-<div class="flex h-screen flex-col overflow-hidden bg-white text-zinc-900 dark:bg-zinc-950 dark:text-zinc-50">
-	<!-- Minimal Top Bar -->
-	<header class="border-b border-zinc-200/80 bg-white/90 px-6 py-3 backdrop-blur dark:border-zinc-800 dark:bg-zinc-950/85">
-		<div class="flex items-center justify-between gap-4">
-			<div class="flex items-center gap-4">
-				<h1 class="text-lg font-medium">Story Writer</h1>
-				<div class="text-xs text-zinc-400">
-					{storyEditorMode === 'rich' ? 'Rich Text' : 'Markdown'} · {theme === 'dark' ? '🌙' : '☀️'}
-				</div>
-			</div>
+<div class="fixed inset-0 flex overflow-hidden bg-[#fafafa] font-sans text-slate-800">
+<Toast message={toast} onClose={() => (toast = null)} />
 
-			<div class="flex items-center gap-2">
-				<button
-					type="button"
-					title="Toggle edit mode"
-					onclick={() => switchStoryEditorMode(storyEditorMode === 'rich' ? 'markdown' : 'rich')}
-					class="inline-flex h-8 w-8 items-center justify-center rounded-md text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
-				>
-					{storyEditorMode === 'rich' ? '◆' : '◇'}
-				</button>
-
-				<button
-					type="button"
-					title="Toggle dark mode"
-					onclick={toggleTheme}
-					class="inline-flex h-8 w-8 items-center justify-center rounded-md text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800"
-				>
-					{theme === 'dark' ? '🌙' : '☀️'}
-				</button>
-
-				<button
-					type="button"
-					title={sidebarOpen ? 'Hide sidebar' : 'Show sidebar (Outline & Concepts)'}
-					onclick={() => (sidebarOpen = !sidebarOpen)}
-					class="inline-flex h-8 w-8 items-center justify-center rounded-md text-sm {sidebarOpen ? 'bg-zinc-100 dark:bg-zinc-800' : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'}"
-				>
-					☰
-				</button>
-			</div>
-		</div>
-	</header>
-
-	<!-- Main Content -->
-	<div class="flex flex-1 overflow-hidden">
-		<!-- Sidebar -->
-		{#if sidebarOpen}
-			<aside class="w-80 border-r border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 flex flex-col overflow-hidden">
-				<!-- Tab Switcher -->
-				<div class="flex border-b border-zinc-200 dark:border-zinc-800">
-					<button
-						type="button"
-						onclick={() => (sidebarTab = 'outline')}
-						class={`flex-1 px-4 py-2 text-sm font-medium transition-colors ${sidebarTab === 'outline' ? 'border-b-2 border-zinc-900 bg-white dark:border-zinc-50 dark:bg-zinc-950' : 'text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-300'}`}
-					>
-						Outline
-					</button>
-					<button
-						type="button"
-						onclick={() => (sidebarTab = 'concepts')}
-						class={`flex-1 px-4 py-2 text-sm font-medium transition-colors ${sidebarTab === 'concepts' ? 'border-b-2 border-zinc-900 bg-white dark:border-zinc-50 dark:bg-zinc-950' : 'text-zinc-500 hover:text-zinc-700 dark:text-zinc-400 dark:hover:text-zinc-300'}`}
-					>
-						Concepts
-					</button>
-				</div>
-
-				<!-- Tab Content -->
-				<div class="flex-1 overflow-y-auto p-4 space-y-3">
-					{#if sidebarTab === 'outline'}
-						<!-- Outline Tab -->
-						<div class="space-y-2">
-							<div class="space-y-2">
-								<input
-									type="text"
-									bind:value={newOutlineTitle}
-									placeholder="New beat title"
-									class="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm placeholder-zinc-400 dark:border-zinc-700 dark:bg-zinc-950 dark:placeholder-zinc-500"
-								/>
-								<select
-									bind:value={newOutlineKind}
-									class="w-full rounded-md border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-								>
-									{#each outlineKinds as kind (kind)}
-										<option value={kind}>{kind}</option>
-									{/each}
-								</select>
-								<button
-									type="button"
-									onclick={addOutlineItem}
-									class="w-full rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-50 dark:text-zinc-900 dark:hover:bg-zinc-200"
-								>
-									Add Beat
-								</button>
-							</div>
-						</div>
-
-						<div class="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-							{#if outlineItems.length === 0}
-								<p class="text-xs text-zinc-400">No outline items yet.</p>
-							{:else}
-								{#each outlineItems as item, index (item.id)}
-									<div class="rounded-md border border-zinc-200 bg-white p-2 dark:border-zinc-800 dark:bg-zinc-950">
-										<div class="flex items-start justify-between gap-2 mb-1">
-											<div class="flex-1 min-w-0">
-												<p class="text-sm font-medium truncate">{item.title}</p>
-												<p class="text-[11px] text-zinc-400">{item.kind}</p>
-											</div>
-											<button
-												type="button"
-												onclick={() => toggleOutlineVisibility(item.id)}
-												title={item.visible ? 'Hide in editor' : 'Show in editor'}
-												class="text-xs px-1.5 py-0.5 rounded text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-											>
-												{item.visible ? '👁' : '👁‍🗨'}
-											</button>
-										</div>
-
-										<div class="flex gap-1">
-											<button
-												type="button"
-												onclick={() => moveOutlineItem(index, -1)}
-												disabled={index === 0}
-												class="flex-1 text-xs px-1.5 py-0.5 rounded hover:bg-zinc-100 disabled:opacity-50 dark:hover:bg-zinc-800"
-											>
-												↑
-											</button>
-											<button
-												type="button"
-												onclick={() => moveOutlineItem(index, 1)}
-												disabled={index === outlineItems.length - 1}
-												class="flex-1 text-xs px-1.5 py-0.5 rounded hover:bg-zinc-100 disabled:opacity-50 dark:hover:bg-zinc-800"
-											>
-												↓
-											</button>
-											<button
-												type="button"
-												onclick={() => removeOutlineItem(item.id)}
-												class="flex-1 text-xs px-1.5 py-0.5 rounded text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-											>
-												×
-											</button>
-										</div>
-									</div>
-								{/each}
-							{/if}
-						</div>
-					{:else if sidebarTab === 'concepts'}
-						<!-- Concepts Tab -->
-						<div class="space-y-2">
-							<button
-								type="button"
-								onclick={openNewConceptForm}
-								class="w-full rounded-md bg-zinc-900 px-3 py-2 text-sm font-medium text-white hover:bg-zinc-800 dark:bg-zinc-50 dark:text-zinc-900 dark:hover:bg-zinc-200"
-							>
-								+ New Concept
-							</button>
-
-							<input
-								type="text"
-								bind:value={conceptFilter}
-								placeholder="Search concepts"
-								class="w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm placeholder-zinc-400 dark:border-zinc-700 dark:bg-zinc-950 dark:placeholder-zinc-500"
-							/>
-
-							<input
-								type="text"
-								bind:value={tagFilter}
-								placeholder="Filter by tag"
-								class="w-full rounded-md border border-zinc-300 bg-white px-3 py-1.5 text-sm placeholder-zinc-400 dark:border-zinc-700 dark:bg-zinc-950 dark:placeholder-zinc-500"
-							/>
-						</div>
-
-						<div class="space-y-2 border-t border-zinc-200 pt-3 dark:border-zinc-800">
-							{#if filteredConcepts().length === 0}
-								<p class="text-xs text-zinc-400">No concepts match filters.</p>
-							{:else}
-								{#each filteredConcepts() as concept (concept.id)}
-									<div class="rounded-md border border-zinc-200 bg-white p-2 dark:border-zinc-800 dark:bg-zinc-950">
-										<div class="flex items-start justify-between gap-2 mb-1">
-											<div class="flex-1 min-w-0">
-												<p class="text-sm font-medium truncate">{concept.name}</p>
-												<p class="text-[11px] text-zinc-400">{concept.type}</p>
-											</div>
-
-											<div class="flex gap-0.5">
-												<button
-													type="button"
-													onclick={() => openEditConceptForm(concept)}
-													class="text-xs px-1.5 py-0.5 rounded text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-												>
-													✎
-												</button>
-												<button
-													type="button"
-													onclick={() => deleteConcept(concept.id)}
-													class="text-xs px-1.5 py-0.5 rounded text-red-600 hover:bg-red-50 dark:hover:bg-red-950"
-												>
-													×
-												</button>
-											</div>
-										</div>
-
-										<div class="flex flex-wrap gap-1">
-											{#each concept.tags as tag (`${concept.id}-${tag}`)}
-												<span class="inline-flex items-center rounded-full bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-600 dark:bg-zinc-800 dark:text-zinc-300">
-													{tag}
-												</span>
-											{/each}
-										</div>
-									</div>
-								{/each}
-							{/if}
-						</div>
-					{/if}
-				</div>
-			</aside>
-		{/if}
-
-		<!-- Story Editor Area -->
-		<main class="editor-shell flex-1 overflow-y-auto">
-			<div class="mx-auto max-w-3xl px-8 py-12">
-				<!-- Inline Outline -->
-				{#if showInlineOutline && visibleOutlineItems.length > 0}
-					<div class="mb-8 space-y-3">
-						{#each visibleOutlineItems as item (item.id)}
-							<div class="rounded-md border-l-4 border-zinc-300 bg-zinc-50 p-3 dark:border-zinc-700 dark:bg-zinc-900">
-								<div class="flex items-center gap-2 mb-2">
-									<span class="inline-block text-xs font-medium text-zinc-500 dark:text-zinc-400">
-										{item.kind}
-									</span>
-									<p class="text-sm font-medium">{item.title}</p>
-								</div>
-
-								{#if storyEditorMode === 'rich'}
-									<div
-										contenteditable="true"
-										class="min-h-6 text-sm outline-none rounded px-1 py-0.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-										oninput={(event) => syncOutlineContent(item.id, event.currentTarget.innerHTML, 'rich')}
-									>
-										{@html item.contentHtml}
-									</div>
-								{:else}
-									<textarea
-										class="w-full min-h-20 text-sm rounded border border-zinc-300 bg-white p-2 outline-none focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:focus:border-zinc-400"
-										value={item.contentMarkdown}
-										oninput={(event) => syncOutlineContent(item.id, event.currentTarget.value, 'markdown')}
-									></textarea>
-								{/if}
-							</div>
-						{/each}
-					</div>
-				{/if}
-
-				<!-- Main Story Editor -->
-				{#if storyEditorMode === 'rich'}
-					{#key storyEditorKey}
-						<div
-							contenteditable="true"
-							class="story-reading prose prose-zinc dark:prose-invert min-h-[600px] max-w-none text-[1.08rem] leading-8 outline-none"
-							oninput={syncStoryFromRichText}
-						>
-							{@html storyInitialHtml}
-						</div>
-					{/key}
-				{:else}
-					<textarea
-						bind:value={storyMarkdown}
-						class="story-reading w-full min-h-[600px] resize-none rounded-xl border border-zinc-200 bg-white/85 p-6 text-[1.03rem] leading-8 outline-none focus:border-zinc-400 focus:ring-2 focus:ring-zinc-300 dark:border-zinc-700 dark:bg-zinc-950/80 dark:focus:border-zinc-400 dark:focus:ring-zinc-700"
-						spellcheck="true"
-					></textarea>
-				{/if}
-
-				<!-- LLM Assistant (minimal, below content) -->
-				<div class="mt-12 border-t border-zinc-200 pt-8 dark:border-zinc-800">
-					<div class="space-y-3">
-						<div class="flex items-center justify-between">
-							<p class="text-sm font-medium text-zinc-600 dark:text-zinc-400">AI Writing Assistant</p>
-							<button
-								type="button"
-								onclick={mockLlmRequest}
-								class="text-xs px-3 py-1.5 rounded-md bg-zinc-900 text-white hover:bg-zinc-800 dark:bg-zinc-50 dark:text-zinc-900 dark:hover:bg-zinc-200"
-							>
-								Suggest Context
-							</button>
-						</div>
-
-						<textarea
-							bind:value={llmInstruction}
-							placeholder="Ask the AI to continue the story, revise tone, or develop a scene..."
-							class="w-full min-h-16 text-sm rounded-md border border-zinc-300 bg-white p-3 placeholder-zinc-400 outline-none focus:border-zinc-500 dark:border-zinc-700 dark:bg-zinc-950 dark:placeholder-zinc-500 dark:focus:border-zinc-400"
-						></textarea>
-
-						{#if llmOutput}
-							<div class="rounded-md bg-zinc-50 p-3 text-sm text-zinc-700 dark:bg-zinc-900 dark:text-zinc-300">
-								{llmOutput}
-							</div>
-						{/if}
-					</div>
-				</div>
-
-				<div class="h-24"></div>
-			</div>
-		</main>
-	</div>
-
-	{#if conceptFormOpen}
-		<div class="fixed inset-0 z-30 flex items-center justify-center bg-zinc-950/60 p-4 backdrop-blur-sm">
-			<div class="w-full max-w-3xl space-y-4 rounded-xl border border-zinc-200 bg-white p-4 shadow-2xl dark:border-zinc-700 dark:bg-zinc-900">
-				<div class="flex items-center justify-between gap-2">
-					<h2 class="text-lg font-semibold">
-						{editingConceptId ? 'Edit Concept' : 'New Concept'}
-					</h2>
-					<button
-						type="button"
-						onclick={() => (conceptFormOpen = false)}
-						class="rounded border border-zinc-300 px-3 py-1 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-					>
-						Close
-					</button>
-				</div>
-
-				<div class="grid gap-3 md:grid-cols-2">
-					<label class="space-y-1">
-						<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Name</span>
-						<input
-							type="text"
-							bind:value={conceptName}
-							class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-						/>
-					</label>
-					<label class="space-y-1">
-						<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Type</span>
-						<select
-							bind:value={conceptType}
-							class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-						>
-							{#each conceptTypes as type (type)}
-								<option value={type}>{type}</option>
-							{/each}
-						</select>
-					</label>
-				</div>
-
-				<label class="block space-y-1">
-					<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Tags (comma separated)</span>
-					<input
-						type="text"
-						bind:value={conceptTags}
-						class="w-full rounded-lg border border-zinc-300 bg-white px-3 py-2 text-sm dark:border-zinc-700 dark:bg-zinc-950"
-					/>
-				</label>
-
-				<div class="space-y-2">
-					<div class="flex items-center justify-between">
-						<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Description</span>
-						<div class="flex items-center gap-1 rounded-lg border border-zinc-300 p-1 dark:border-zinc-700">
-							<button
-								type="button"
-								onclick={() => toggleConceptFormMode('rich')}
-								class={`rounded-md px-3 py-1 text-xs ${conceptFormMode === 'rich' ? 'bg-zinc-100 text-zinc-900' : 'hover:bg-zinc-800'}`}
-							>
-								Rich Text
-							</button>
-							<button
-								type="button"
-								onclick={() => toggleConceptFormMode('markdown')}
-								class={`rounded-md px-3 py-1 text-xs ${conceptFormMode === 'markdown' ? 'bg-zinc-100 text-zinc-900' : 'hover:bg-zinc-800'}`}
-							>
-								Markdown
-							</button>
-						</div>
-					</div>
-
-					{#if conceptFormMode === 'rich'}
-						<div
-							contenteditable="true"
-							class="min-h-32 rounded-lg border border-zinc-300 bg-white p-3 text-sm outline-none focus:border-cyan-600 dark:border-zinc-700 dark:bg-zinc-950"
-							oninput={(event) => (conceptDescriptionHtml = event.currentTarget.innerHTML)}
-						>
-							{@html conceptDescriptionHtml}
-						</div>
-					{:else}
-						<textarea
-							bind:value={conceptDescriptionMarkdown}
-							class="min-h-32 w-full rounded-lg border border-zinc-300 bg-white p-3 font-mono text-sm dark:border-zinc-700 dark:bg-zinc-950"
-						></textarea>
-					{/if}
-				</div>
-
-				<div class="space-y-2">
-					<span class="text-xs uppercase tracking-wide text-zinc-500 dark:text-zinc-400">Cross-reference Concepts</span>
-					<div class="grid max-h-40 gap-2 overflow-auto rounded-lg border border-zinc-300 bg-zinc-50 p-2 dark:border-zinc-800 dark:bg-zinc-950">
-						{#if concepts.length === 0}
-							<p class="text-sm text-zinc-500">No concepts available yet.</p>
-						{:else}
-							{#each concepts.filter((concept) => concept.id !== editingConceptId) as concept (concept.id)}
-								<label class="flex items-center gap-2 rounded-md px-2 py-1 hover:bg-zinc-900">
-									<input
-										type="checkbox"
-										checked={conceptRelatedIds.includes(concept.id)}
-										onchange={() => toggleRelatedConcept(concept.id)}
-									/>
-									<span class="text-sm">{concept.name}</span>
-								</label>
-							{/each}
-						{/if}
-					</div>
-				</div>
-
-				<div class="flex justify-end gap-2">
-					<button
-						type="button"
-						onclick={() => (conceptFormOpen = false)}
-						class="rounded-lg border border-zinc-300 px-3 py-2 text-sm hover:bg-zinc-100 dark:border-zinc-700 dark:hover:bg-zinc-800"
-					>
-						Cancel
-					</button>
-					<button
-						type="button"
-						onclick={saveConcept}
-						class="rounded-lg border border-cyan-900 bg-cyan-950 px-3 py-2 text-sm text-cyan-200 hover:bg-cyan-900"
-					>
-						Save Concept
-					</button>
-				</div>
-			</div>
-		</div>
-	{/if}
+<div class="relative z-10 flex h-full min-w-0 flex-1 flex-col bg-white shadow-[0_0_40px_rgba(0,0,0,0.03)]">
+<header class="relative z-20 flex h-14 shrink-0 items-center justify-between border-b border-slate-200 bg-white px-4 md:px-6">
+<div class="flex min-w-[250px] flex-1 items-center gap-4">
+<div class="shrink-0 rounded-md border border-slate-200 bg-slate-100 p-0.5">
+<button type="button" onclick={() => (mainView = 'story')} class={`rounded-sm px-2 py-1.5 text-[13px] font-medium transition-colors md:px-3 md:text-sm ${mainView === 'story' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>Story</button>
+<button type="button" onclick={() => (mainView = 'graph')} class={`rounded-sm px-2 py-1.5 text-[13px] font-medium transition-colors md:px-3 md:text-sm ${mainView === 'graph' ? 'bg-white text-slate-800 shadow-sm' : 'text-slate-500 hover:text-slate-700'}`}>Map</button>
+</div>
+<input
+type="text"
+class="w-full truncate border-none bg-transparent text-[16px] font-semibold text-slate-800 outline-none placeholder-slate-400 focus:ring-0 md:text-lg"
+value={projectData.title}
+oninput={(event) => (projectData = { ...projectData, title: event.currentTarget.value })}
+placeholder="Story Title"
+/>
 </div>
 
-<style>
-	:global(:root) {
-		--font-ui: 'Manrope', 'Avenir Next', 'Segoe UI', sans-serif;
-		--font-reading: 'Source Serif 4', 'Iowan Old Style', 'Palatino Linotype', serif;
-	}
+<div class="shrink-0 text-slate-500 flex items-center space-x-1 md:space-x-2">
+{#if mainView === 'story'}
+<button type="button" onclick={() => (showOutlines = !showOutlines)} class="rounded-md p-1.5 transition-colors hover:bg-slate-100 md:p-2">
+{showOutlines ? 'Dual Pane' : 'Story Only'}
+</button>
+{/if}
+<div class="mx-1 h-4 w-px bg-slate-300 md:mx-2"></div>
+<label class="cursor-pointer rounded-md p-1.5 transition-colors hover:bg-slate-100 md:p-2">
+Import<input type="file" accept=".json" class="hidden" onchange={importData} />
+</label>
+<button type="button" onclick={exportData} class="rounded-md p-1.5 transition-colors hover:bg-slate-100 md:p-2">Export</button>
+<button type="button" onclick={() => (isPanelOpen = !isPanelOpen)} class={`rounded-md p-1.5 transition-colors hover:bg-slate-100 md:p-2 ${isPanelOpen ? 'text-blue-600' : ''}`}>
+{isPanelOpen ? 'Close Panel' : 'Open Panel'}
+</button>
+</div>
+</header>
 
-	:global(html) {
-		background: #ffffff;
-		color-scheme: light;
-	}
+{#if mainView === 'story'}
+<div class="relative flex-1 overflow-auto snap-x snap-mandatory scrollbar-none" style="scrollbar-width: none; -ms-overflow-style: none;">
+<div class={`mx-auto flex min-h-full flex-col pt-8 transition-all duration-300 md:pt-12 ${showOutlines ? 'w-[185vw] max-w-5xl md:w-full' : 'w-full max-w-5xl'}`}>
+<DualColumnEditor
+{activePath}
+{showOutlines}
+{generatingState}
+{visibleBlockIds}
+on:blocksUpdate={updateBlocksFromEditor}
+on:aiRequest={handleAIGeneration}
+on:appendBlock={handleAppendNewBlock}
+/>
+</div>
+</div>
+{:else}
+<PhysicsGraph concepts={projectData.concepts} blocks={projectData.blocks} on:conceptClick={handleConceptClick} />
+{/if}
 
-	:global(body) {
-		font-family: var(--font-ui);
-		background: radial-gradient(110% 80% at 50% -10%, #f3f4f6 0%, #ffffff 56%);
-		text-rendering: optimizeLegibility;
-		-webkit-font-smoothing: antialiased;
-		-moz-osx-font-smoothing: grayscale;
-	}
+<TimelineSlider
+events={projectData.timelineOrder}
+range={timeRange}
+on:rangeChange={(event) => (timeRange = event.detail.range)}
+on:reorder={handleTimelineReorder}
+/>
+</div>
 
-	:global(html.dark body) {
-		background: radial-gradient(120% 90% at 50% -20%, #18181b 0%, #09090b 58%);
-	}
+{#if isPanelOpen}
+<div class="absolute bottom-0 right-0 top-14 z-30 flex w-80 shrink-0 flex-col border-l border-slate-200 bg-[#fafafa] shadow-2xl transition-transform md:relative md:top-0 md:shadow-none">
+<div class="flex shrink-0 border-b border-slate-200 bg-slate-100">
+<TabButton active={activeTab === 'concepts'} label="Concepts" on:click={() => (activeTab = 'concepts')} />
+<TabButton active={activeTab === 'guides'} label="Guides" on:click={() => (activeTab = 'guides')} />
+</div>
 
-	.editor-shell {
-		scrollbar-gutter: stable both-edges;
-	}
+{#if activeTab === 'concepts'}
+<div class="group/editor relative flex min-h-0 flex-1 flex-col bg-[#fafafa]">
+<div class="sticky top-0 z-40 flex shrink-0 items-center gap-2 border-b border-slate-200 bg-[#fafafa] p-3">
+<select
+class="max-w-[125px] cursor-pointer truncate rounded-md border border-slate-200 bg-white p-1.5 text-sm text-slate-700 shadow-sm outline-none"
+value={viewingConceptVersion || 'latest'}
+onchange={(event) =>
+(viewingConceptVersion = event.currentTarget.value === 'latest' ? null : event.currentTarget.value)}
+>
+<option value="latest">Latest Draft</option>
+{#each projectData.conceptVersions || [] as version, index (version.id)}
+<option value={version.id}>Review {(projectData.conceptVersions || []).length - index}</option>
+{/each}
+</select>
 
-	.story-reading {
-		font-family: var(--font-reading);
-		font-weight: 400;
-		letter-spacing: 0.004em;
-	}
+<div class="relative flex-1">
+<input
+type="text"
+placeholder="Filter..."
+value={conceptFilter}
+oninput={(event) => (conceptFilter = event.currentTarget.value)}
+class="w-full rounded-md border border-slate-200 bg-white py-1.5 pl-2 pr-7 text-[13px] outline-none shadow-sm"
+/>
+{#if conceptFilter}
+<button type="button" class="absolute right-2 top-2 text-slate-400" onclick={() => (conceptFilter = '')}>x</button>
+{/if}
+</div>
 
-	:global(html.dark) {
-		background: #09090b;
-		color-scheme: dark;
-	}
+<button
+type="button"
+onclick={handleReviewConcepts}
+disabled={isReviewingConcepts || !!viewingConceptVersion || isTimeRangeActive}
+class="rounded-md border border-blue-100 bg-blue-50 p-1.5 text-blue-600 shadow-sm hover:bg-blue-100 disabled:opacity-40"
+>
+{isReviewingConcepts ? '...' : 'Review'}
+</button>
+</div>
 
-	.prose :global(h1) {
-		margin-top: 1.5rem;
-		margin-bottom: 0.9rem;
-		font-size: 1.875rem;
-		font-weight: 700;
-		line-height: 1.25;
-	}
+{#if viewingConceptVersion || isTimeRangeActive}
+<div class="shrink-0 border-b border-amber-200 bg-amber-50 p-3 text-sm text-amber-800">
+<div class="font-medium">{isTimeRangeActive ? 'Viewing Time Range (Read-Only)' : 'Viewing Past Review (Read-Only)'}</div>
+{#if isTimeRangeActive}<div class="text-xs opacity-75">Clear timeline filter below to edit concepts.</div>{/if}
+</div>
+{/if}
 
-	.prose :global(h2) {
-		margin-top: 1.25rem;
-		margin-bottom: 0.65rem;
-		font-size: 1.5rem;
-		font-weight: 600;
-		line-height: 1.3;
-	}
+<div class="relative flex-1 overflow-y-auto">
+<div class="relative min-h-full w-full">
+<textarea
+bind:this={conceptsTextareaRef}
+value={visibleConceptsText}
+oninput={handleConceptsChange}
+readonly={!!viewingConceptVersion || isTimeRangeActive}
+class={`relative z-10 w-full resize-none overflow-hidden border-none bg-transparent p-4 pb-32 font-sans text-[16px] leading-relaxed text-slate-900 outline-none md:text-[15px] ${viewingConceptVersion || isTimeRangeActive ? 'caret-transparent' : 'caret-black'}`}
+spellcheck={false}
+placeholder="# Concept Name&#10;Description..."
+></textarea>
 
-	.prose :global(h3) {
-		margin-top: 1rem;
-		margin-bottom: 0.5rem;
-		font-size: 1.125rem;
-		font-weight: 600;
-	}
-
-	.prose :global(p) {
-		margin: 0 0 1.1rem;
-	}
-
-	.prose :global(ul),
-	.prose :global(ol) {
-		margin: 0 0 1rem 1.5rem;
-	}
-
-	.prose :global(li) {
-		margin-bottom: 0.25rem;
-	}
-
-	.prose :global(blockquote) {
-		margin: 1rem 0;
-		padding: 0 1rem;
-		border-left: 3px solid #e5e7eb;
-		color: #6b7280;
-	}
-
-	.prose.dark :global(blockquote) {
-		border-left-color: #404040;
-		color: #9ca3af;
-	}
-
-	:global(html:not(.dark) .prose) {
-		color: #111827;
-	}
-
-	:global(html.dark .prose) {
-		color: #e5e7eb;
-	}
-</style>
+{#if !viewingConceptVersion && !isTimeRangeActive}
+<div class="absolute bottom-4 right-4 z-20 opacity-0 transition-opacity group-hover/editor:opacity-100">
+<button type="button" onclick={handleAddConcept} class="rounded-full bg-blue-600 p-3 text-white shadow-lg hover:bg-blue-700">+</button>
+</div>
+{/if}
+</div>
+</div>
+</div>
+{:else}
+<div class="flex-1 space-y-6 overflow-y-auto bg-[#fafafa] p-4">
+<div>
+<h3 class="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">API Configuration</h3>
+<input
+type="password"
+placeholder="Paste Gemini API Key here..."
+class="w-full rounded-md border border-slate-200 bg-white p-3 text-sm shadow-sm outline-none focus:border-blue-300"
+value={projectData.apiKey || ''}
+oninput={(event) => (projectData = { ...projectData, apiKey: event.currentTarget.value })}
+/>
+<p class="mt-1 text-xs text-slate-500">Your key is stored in browser local storage.</p>
+</div>
+<div>
+<h3 class="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">Overall Guide</h3>
+<textarea
+class="min-h-[120px] w-full rounded-md border border-slate-200 bg-white p-3 text-sm shadow-sm outline-none focus:border-blue-300"
+value={projectData.guides.overall}
+oninput={(event) =>
+(projectData = {
+...projectData,
+guides: { ...projectData.guides, overall: event.currentTarget.value }
+})}
+></textarea>
+</div>
+<div>
+<h3 class="mb-2 text-xs font-bold uppercase tracking-wider text-slate-400">Chapter Guide</h3>
+<textarea
+class="min-h-[120px] w-full rounded-md border border-slate-200 bg-white p-3 text-sm shadow-sm outline-none focus:border-blue-300"
+value={projectData.guides.chapter}
+oninput={(event) =>
+(projectData = {
+...projectData,
+guides: { ...projectData.guides, chapter: event.currentTarget.value }
+})}
+></textarea>
+</div>
+</div>
+{/if}
+</div>
+{/if}
+</div>
