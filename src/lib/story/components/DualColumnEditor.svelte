@@ -7,7 +7,8 @@
 		activePath = [],
 		showOutlines = true,
 		generatingState = { ids: [], type: null },
-		visibleBlockIds = new Set()
+		visibleBlockIds = new Set(),
+		concepts = {}
 	} = $props();
 
 	const dispatch = createEventDispatcher();
@@ -176,6 +177,49 @@
 	function append(field) {
 		dispatch('appendBlock', { field });
 	}
+
+	function escapeHtml(value) {
+		return value
+			.replace(/&/g, '&amp;')
+			.replace(/</g, '&lt;')
+			.replace(/>/g, '&gt;');
+	}
+
+	function escapeRegExp(value) {
+		return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+	}
+
+	function renderOutlineHighlightHtml(text, conceptsDict) {
+		if (!text) return '<br>';
+		const phrases = [];
+		for (const concept of Object.values(conceptsDict || {})) {
+			if (concept.name && concept.name.trim().length > 2) {
+				phrases.push(concept.name.trim());
+			}
+			for (const alias of concept.aliases || []) {
+				if (alias && alias.trim().length > 2) phrases.push(alias.trim());
+			}
+		}
+		phrases.sort((a, b) => b.length - a.length);
+		const refPattern = phrases.length > 0 ? `|(\\b(?:${phrases.map((p) => escapeRegExp(p)).join('|')})\\b)` : '';
+		const combinedRegex = new RegExp(`(^\\s*~\\s+.*)${refPattern}`, 'gmi');
+		const parts = text.split(combinedRegex).filter((part) => part !== undefined && part !== '');
+		const html = parts
+			.map((part) => {
+				if (/^\s*~\s+/.test(part)) {
+					const match = part.match(/^(\s*~)(\s+)(.*)$/);
+					if (!match) return `<span>${escapeHtml(part)}</span>`;
+					return `<span><span class="text-emerald-500 opacity-50">${escapeHtml(match[1])}</span><span>${escapeHtml(match[2])}</span><span class="text-emerald-600">${escapeHtml(match[3])}</span></span>`;
+				}
+				const isRef = phrases.some((phrase) => phrase.toLowerCase() === part.toLowerCase());
+				if (isRef) {
+					return `<span class="text-blue-600 underline decoration-blue-200 underline-offset-4">${escapeHtml(part)}</span>`;
+				}
+				return `<span>${escapeHtml(part)}</span>`;
+			})
+			.join('');
+		return html.replace(/\n/g, '<br>');
+	}
 </script>
 
 <div class={`relative grid w-full flex-1 content-start pb-64 ${showOutlines ? 'grid-cols-[85vw_100vw] md:grid-cols-[minmax(250px,1fr)_2fr]' : 'grid-cols-[100vw] md:grid-cols-1'}`}>
@@ -197,7 +241,14 @@
 	{#if showOutlines}
 		<div class="pointer-events-none absolute bottom-0 top-0 z-0 hidden w-px bg-slate-200 md:block" style="left: max(250px, 33.333333%)"></div>
 
-		<div class="col-start-1 row-start-1 border-r border-slate-100 md:border-transparent">
+		<div class="relative col-start-1 row-start-1 border-r border-slate-100 md:border-transparent">
+			<div class="pointer-events-none absolute inset-0 z-10">
+				{#each activePath as block (block.id)}
+					<div data-id={block.id} class={`editor-block ${visibleBlockIds.has(block.id) ? '' : '!hidden'} text-slate-600`}>
+						{@html renderOutlineHighlightHtml(block.outlineText || '', concepts)}
+					</div>
+				{/each}
+			</div>
 			<div
 				bind:this={outlineRef}
 				contenteditable
@@ -205,7 +256,7 @@
 				data-col="outline"
 				oninput={() => handleInput(true)}
 				onkeydown={handleKeyDown}
-				class="outline-none whitespace-pre-wrap font-sans text-[16px] leading-relaxed text-slate-600 selection:bg-blue-200/50 md:text-sm"
+				class="relative z-0 outline-none whitespace-pre-wrap font-sans text-[16px] leading-relaxed text-transparent caret-slate-700 selection:bg-blue-200/50 md:text-sm"
 			></div>
 		</div>
 	{/if}

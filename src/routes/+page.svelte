@@ -27,7 +27,10 @@ let conceptFilter = $state('');
 let hiddenConceptsText = $state('');
 let visibleConceptsText = $state('');
 let viewingConceptVersion = $state(null);
-	let conceptsTextareaRef = $state();
+let conceptsTextareaRef = $state();
+let conceptsTextareaHeight = $state(300);
+let isUserTypingConcept = $state(false);
+let detailedConcepts = $state([]);
 
 let activePath = $derived(getActivePath(projectData.blocks, projectData.rootId));
 let isTimeRangeActive = $derived(
@@ -42,12 +45,120 @@ isTimeRangeActive
 ? filterConceptsByRange(projectData.conceptsText, projectData.timelineOrder, timeRange)
 : null
 );
+let conceptsHighlightHtml = $derived(renderConceptsHighlightHtml(visibleConceptsText, projectData.concepts));
 
 function showToast(message) {
 toast = message;
 setTimeout(() => {
 if (toast === message) toast = null;
 }, 4000);
+}
+
+function parseDetailedConcepts(text) {
+if (!text) return [];
+const blocks = text.split(/(?=^#\s+)/m).filter((block) => block.trim());
+return blocks.map((block, index) => {
+const lines = block.split('\n');
+const headerLine = lines[0] || '';
+const hasNewlineAfterHeader = lines.length > 1;
+
+let rawName = headerLine.replace(/^#\s*/, '').trim();
+const tags = [];
+const tagRegex = /#[a-zA-Z0-9_-]+/g;
+let match;
+while ((match = tagRegex.exec(headerLine)) !== null) tags.push(match[0]);
+
+const aliases = [];
+const aliasBracketRegex = /@\[([^\]\n]+)(\]|$)/g;
+while ((match = aliasBracketRegex.exec(headerLine)) !== null) {
+aliases.push({ text: match[1].trim(), finalized: match[2] === ']' });
+}
+const aliasWordRegex = /@([a-zA-Z0-9_-]+)([\s]|$)/g;
+while ((match = aliasWordRegex.exec(headerLine)) !== null) {
+aliases.push({ text: match[1].trim(), finalized: match[2].length > 0 });
+}
+
+let cleanName = rawName;
+tags.forEach((tag) => {
+cleanName = cleanName.replace(tag, '');
+});
+cleanName = cleanName.replace(/@\[[^\]\n]+(\]|$)/g, '');
+cleanName = cleanName.replace(/@[a-zA-Z0-9_-]+/g, '');
+cleanName = cleanName.trim();
+
+return {
+index,
+name: { text: cleanName, finalized: hasNewlineAfterHeader },
+aliases
+};
+});
+}
+
+function escapeHtml(value) {
+return value
+.replace(/&/g, '&amp;')
+.replace(/</g, '&lt;')
+.replace(/>/g, '&gt;');
+}
+
+function escapeRegExp(value) {
+return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function renderConceptsHighlightHtml(text, conceptsDict) {
+if (!text) return '';
+
+const searchPhrases = [];
+for (const concept of Object.values(conceptsDict || {})) {
+if (concept.name && concept.name.trim().length > 2) {
+searchPhrases.push({ text: concept.name.trim(), id: concept.id });
+}
+for (const alias of concept.aliases || []) {
+if (alias && alias.trim().length > 2) {
+searchPhrases.push({ text: alias.trim(), id: concept.id });
+}
+}
+}
+searchPhrases.sort((a, b) => b.text.length - a.text.length);
+
+const refPattern =
+searchPhrases.length > 0
+? `|(\\b(?:${searchPhrases.map((phrase) => escapeRegExp(phrase.text)).join('|')})\\b)`
+: '';
+const combinedRegex = new RegExp(
+`(^#\\s+.*)|(^\\s*~\\s+.*)|(@\\[.*?\\])|(@[a-zA-Z0-9_-]+)|(#[a-zA-Z0-9_-]+)${refPattern}`,
+'gmi'
+);
+const parts = text.split(combinedRegex).filter((part) => part !== undefined && part !== '');
+
+return parts
+.map((part) => {
+if (/^#\s+/.test(part)) {
+const match = part.match(/^(#\s+)(.*)$/);
+if (!match) return `<span class="text-slate-900">${escapeHtml(part)}</span>`;
+return `<span><span class="text-slate-400 opacity-50">${escapeHtml(match[1])}</span><span class="text-blue-600">${escapeHtml(match[2])}</span></span>`;
+}
+if (/^\s*~\s+/.test(part)) {
+const match = part.match(/^(\s*~)(\s+)(.*)$/);
+if (!match) return `<span class="text-slate-900">${escapeHtml(part)}</span>`;
+return `<span><span class="text-emerald-500 opacity-50">${escapeHtml(match[1])}</span><span>${escapeHtml(match[2])}</span><span class="text-emerald-600">${escapeHtml(match[3])}</span></span>`;
+}
+if (part.startsWith('@[')) {
+return `<span class="text-blue-600"><span class="opacity-50">@[</span>${escapeHtml(part.slice(2, -1))}<span class="opacity-50">]</span></span>`;
+}
+if (part.startsWith('@')) {
+return `<span class="text-blue-600"><span class="opacity-50">@</span>${escapeHtml(part.slice(1))}</span>`;
+}
+if (part.startsWith('#')) {
+return `<span class="text-slate-500"><span class="opacity-50">#</span>${escapeHtml(part.slice(1))}</span>`;
+}
+const matched = searchPhrases.find((phrase) => phrase.text.toLowerCase() === part.toLowerCase());
+if (matched) {
+return `<span class="text-blue-600 underline decoration-blue-200 underline-offset-4">${escapeHtml(part)}</span>`;
+}
+return `<span class="text-slate-900">${escapeHtml(part)}</span>`;
+})
+.join('');
 }
 
 onMount(() => {
@@ -71,6 +182,12 @@ localStorage.setItem('storyWriterProject', JSON.stringify(projectData));
 });
 
 $effect(() => {
+if (!isUserTypingConcept) {
+detailedConcepts = parseDetailedConcepts(projectData.conceptsText || '');
+}
+});
+
+$effect(() => {
 const nextOrder = extractTimelineOrder(activePath, projectData.conceptsText, projectData.timelineOrder);
 if (nextOrder.length !== projectData.timelineOrder.length) {
 projectData = { ...projectData, timelineOrder: nextOrder };
@@ -79,6 +196,7 @@ timeRange = [timeRange[0], Math.max(0, nextOrder.length - 1)];
 });
 
 $effect(() => {
+if (isUserTypingConcept) return;
 const baseText = isTimeRangeActive
 ? filteredConceptsText
 : viewingConceptVersion
@@ -104,7 +222,8 @@ hiddenConceptsText = hidden.join('\n\n');
 $effect(() => {
 if (!conceptsTextareaRef || activeTab !== 'concepts') return;
 conceptsTextareaRef.style.height = '0px';
-conceptsTextareaRef.style.height = `${Math.max(conceptsTextareaRef.scrollHeight, 300)}px`;
+conceptsTextareaHeight = Math.max(conceptsTextareaRef.scrollHeight, 300);
+conceptsTextareaRef.style.height = `${conceptsTextareaHeight}px`;
 });
 
 function updateBlocksFromEditor(event) {
@@ -170,16 +289,142 @@ container.focus();
 
 function handleConceptsChange(event) {
 if (viewingConceptVersion || isTimeRangeActive) return;
-const nextVisible = event.currentTarget.value;
-const nextGlobal = conceptFilter
-? `${nextVisible}${hiddenConceptsText ? `\n\n${hiddenConceptsText}` : ''}`
-: nextVisible;
-visibleConceptsText = nextVisible;
+isUserTypingConcept = true;
+
+const textarea = event.currentTarget;
+let cursorStart = textarea.selectionStart;
+let cursorEnd = textarea.selectionEnd;
+
+const newVisibleText = textarea.value;
+const newGlobalText = conceptFilter
+? `${newVisibleText}${hiddenConceptsText ? `\n\n${hiddenConceptsText}` : ''}`
+: newVisibleText;
+
+const oldDetailed = detailedConcepts;
+const newDetailed = parseDetailedConcepts(newGlobalText);
+const renames = [];
+
+if (oldDetailed.length === newDetailed.length) {
+for (let i = 0; i < oldDetailed.length; i += 1) {
+const oldConcept = oldDetailed[i];
+const nextConcept = newDetailed[i];
+if (oldConcept.name.finalized) {
+nextConcept.name.finalized = true;
+if (
+oldConcept.name.text !== nextConcept.name.text &&
+oldConcept.name.text.length > 0 &&
+nextConcept.name.text.length > 0
+) {
+renames.push({ old: oldConcept.name.text, next: nextConcept.name.text });
+}
+}
+if (oldConcept.aliases.length === nextConcept.aliases.length) {
+for (let j = 0; j < oldConcept.aliases.length; j += 1) {
+const oldAlias = oldConcept.aliases[j];
+const nextAlias = nextConcept.aliases[j];
+if (oldAlias.finalized) {
+nextAlias.finalized = true;
+if (oldAlias.text !== nextAlias.text && oldAlias.text.length > 0 && nextAlias.text.length > 0) {
+renames.push({ old: oldAlias.text, next: nextAlias.text });
+}
+}
+}
+}
+}
+}
+
+let updatedVisibleText = newVisibleText;
+let updatedGlobalText = newGlobalText;
+let updatedHiddenText = hiddenConceptsText;
+let newBlocks = { ...projectData.blocks };
+let blocksChanged = false;
+
+if (renames.length > 0) {
+const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const visibleLines = newVisibleText.split('\n');
+const activeLineIndex = newVisibleText.substring(0, cursorStart).split('\n').length - 1;
+let cursorShift = 0;
+
+const processLinesArray = (linesArray, isActiveArray = false) => {
+return linesArray.map((line, lineIndex) => {
+if (isActiveArray && lineIndex === activeLineIndex) return line;
+let nextLine = line;
+for (const rename of renames) {
+const regex = new RegExp(`\\b${escapeRegExp(rename.old)}\\b`, 'g');
+nextLine = nextLine.replace(regex, rename.next);
+}
+if (isActiveArray && lineIndex < activeLineIndex) {
+cursorShift += nextLine.length - line.length;
+}
+return nextLine;
+});
+};
+
+updatedVisibleText = processLinesArray(visibleLines, true).join('\n');
+cursorStart += cursorShift;
+cursorEnd += cursorShift;
+
+if (hiddenConceptsText) {
+updatedHiddenText = processLinesArray(hiddenConceptsText.split('\n'), false).join('\n');
+}
+
+updatedGlobalText = conceptFilter
+? `${updatedVisibleText}${updatedHiddenText ? `\n\n${updatedHiddenText}` : ''}`
+: updatedVisibleText;
+
+for (const [blockId, block] of Object.entries(newBlocks)) {
+let changed = false;
+let nextOutline = block.outlineText;
+let nextStory = block.storyText;
+for (const rename of renames) {
+const regex = new RegExp(`\\b${escapeRegExp(rename.old)}\\b`, 'g');
+if (nextOutline) {
+const replaced = nextOutline.replace(regex, rename.next);
+if (replaced !== nextOutline) {
+nextOutline = replaced;
+changed = true;
+}
+}
+if (nextStory) {
+const replaced = nextStory.replace(regex, rename.next);
+if (replaced !== nextStory) {
+nextStory = replaced;
+changed = true;
+}
+}
+}
+if (changed) {
+newBlocks[blockId] = {
+...block,
+outlineText: nextOutline,
+storyText: nextStory
+};
+blocksChanged = true;
+}
+}
+
+detailedConcepts = parseDetailedConcepts(updatedGlobalText);
+if (conceptFilter && updatedHiddenText !== hiddenConceptsText) {
+hiddenConceptsText = updatedHiddenText;
+}
+} else {
+detailedConcepts = newDetailed;
+}
+
+visibleConceptsText = updatedVisibleText;
 projectData = {
 ...projectData,
-conceptsText: nextGlobal,
-concepts: parseConceptsText(nextGlobal)
+conceptsText: updatedGlobalText,
+concepts: parseConceptsText(updatedGlobalText),
+...(blocksChanged ? { blocks: newBlocks } : {})
 };
+
+setTimeout(() => {
+if (renames.length > 0 && conceptsTextareaRef) {
+conceptsTextareaRef.setSelectionRange(cursorStart, cursorEnd);
+}
+isUserTypingConcept = false;
+}, 0);
 }
 
 function handleAddConcept() {
@@ -632,6 +877,7 @@ Import<input type="file" accept=".json" class="hidden" onchange={importData} />
 {showOutlines}
 {generatingState}
 {visibleBlockIds}
+						concepts={projectData.concepts}
 on:blocksUpdate={updateBlocksFromEditor}
 on:aiRequest={handleAIGeneration}
 on:appendBlock={handleAppendNewBlock}
@@ -704,12 +950,16 @@ class="rounded-md border border-blue-100 bg-blue-50 p-1.5 text-blue-600 shadow-s
 
 <div class="relative flex-1 overflow-y-auto">
 <div class="relative min-h-full w-full">
+<div class="pointer-events-none absolute inset-0 z-0 whitespace-pre-wrap break-words p-4 pb-32 font-sans text-[16px] leading-relaxed md:text-[15px]" style={`height: ${conceptsTextareaHeight}px;`}>
+{@html conceptsHighlightHtml}
+</div>
 <textarea
 bind:this={conceptsTextareaRef}
 value={visibleConceptsText}
 oninput={handleConceptsChange}
 readonly={!!viewingConceptVersion || isTimeRangeActive}
-class={`relative z-10 w-full resize-none overflow-hidden border-none bg-transparent p-4 pb-32 font-sans text-[16px] leading-relaxed text-slate-900 outline-none md:text-[15px] ${viewingConceptVersion || isTimeRangeActive ? 'caret-transparent' : 'caret-black'}`}
+class={`relative z-10 min-h-full w-full resize-none overflow-hidden border-none bg-transparent p-4 pb-32 font-sans text-[16px] leading-relaxed text-transparent outline-none selection:bg-blue-200/50 md:text-[15px] ${viewingConceptVersion || isTimeRangeActive ? 'caret-transparent' : 'caret-black'}`}
+style={`height: ${conceptsTextareaHeight}px;`}
 spellcheck={false}
 placeholder="# Concept Name&#10;Description..."
 ></textarea>
