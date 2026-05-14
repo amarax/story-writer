@@ -19,6 +19,8 @@
 	const dispatch = createEventDispatcher();
 	/** @type {HTMLTextAreaElement | undefined} */
 	let localTextareaRef;
+	/** @type {HTMLDivElement | undefined} */
+	let localHighlightRef;
 
 	/** @param {Event & { currentTarget: EventTarget & HTMLSelectElement }} event */
 	function handleVersionChange(event) {
@@ -27,6 +29,7 @@
 
 	$effect(() => {
 		if (localTextareaRef) dispatch('updateTextareaRef', localTextareaRef);
+		if (localHighlightRef) dispatch('updateHighlightRef', localHighlightRef);
 	});
 </script>
 
@@ -90,6 +93,7 @@
 	<div class="relative flex-1 overflow-y-auto">
 		<div class="relative min-h-full w-full">
 			<div
+				bind:this={localHighlightRef}
 				class="pointer-events-none absolute inset-0 z-0 p-4 pb-32 font-sans text-[16px] leading-relaxed break-words whitespace-pre-wrap md:text-[15px]"
 				style={`height: ${conceptsTextareaHeight}px;`}
 			>
@@ -105,19 +109,6 @@
 				   spellcheck={false}
 				   placeholder="# Concept Name&#10;Description..."
 			   ></textarea>
-
-			{#if !viewingConceptVersion && !isTimeRangeActive}
-				<div
-					class="absolute right-4 bottom-4 z-20 opacity-0 transition-opacity group-hover/editor:opacity-100"
-				>
-					   <button
-						   type="button"
-						   onclick={handleAddConcept}
-						   class="rounded-full bg-blue-600 p-3 text-white shadow-lg hover:bg-blue-700"
-						   >+</button
-					   >
-				</div>
-			{/if}
 		</div>
 	</div>
 </div>

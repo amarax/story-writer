@@ -37,6 +37,7 @@
 	let visibleConceptsText = $state('');
 	let viewingConceptVersion = $state(null);
 	let conceptsTextareaRef = $state();
+	let conceptsHighlightRef = $state();
 	let conceptsTextareaHeight = $state(300);
 	let isUserTypingConcept = $state(false);
 	let detailedConcepts = $state([]);
@@ -235,8 +236,13 @@
 
 	$effect(() => {
 		if (!conceptsTextareaRef || activeTab !== 'concepts') return;
+		// Track both text and rendered highlight content so overlay and textarea stay aligned.
+		visibleConceptsText;
+		conceptsHighlightHtml;
 		conceptsTextareaRef.style.height = '0px';
-		conceptsTextareaHeight = Math.max(conceptsTextareaRef.scrollHeight, 300);
+		const textareaHeight = conceptsTextareaRef.scrollHeight;
+		const highlightHeight = conceptsHighlightRef?.scrollHeight || 0;
+		conceptsTextareaHeight = Math.max(textareaHeight, highlightHeight, 300);
 		conceptsTextareaRef.style.height = `${conceptsTextareaHeight}px`;
 	});
 
@@ -1003,6 +1009,7 @@
 					   setConceptFilter={(val) => (conceptFilter = val)}
 					   on:updateViewingConceptVersion={(event) => (viewingConceptVersion = event.detail)}
 					   on:updateTextareaRef={(event) => (conceptsTextareaRef = event.detail)}
+					   on:updateHighlightRef={(event) => (conceptsHighlightRef = event.detail)}
 				   />
 			{:else}
 				<div class="flex-1 space-y-6 overflow-y-auto bg-[#fafafa] p-4">

@@ -6,7 +6,7 @@
  */
 export function extractTimelineOrder(activePath, conceptsText, timelineOrder) {
 	const discovered = new Set(timelineOrder || []);
-	const markerRegex = /(?:^|\n)\s*~\s*(.+)$/gm;
+	const markerRegex = /(?:^|\n)\s*~\s*([^\n]+)\n/gm;
 
 	for (const block of activePath) {
 		let match;
@@ -34,7 +34,7 @@ export function computeVisibleBlockIds(activePath, timelineOrder, timeRange, isT
 	const visible = new Set();
 	let currentEventIdx = -1;
 	for (const block of activePath) {
-		const matches = [...(block.outlineText || '').matchAll(/(?:^|\n)\s*~\s*(.+)$/gm)];
+		const matches = [...(block.outlineText || '').matchAll(/(?:^|\n)\s*~\s*([^\n]+)\n/gm)];
 		if (matches.length > 0) {
 			const label = matches[matches.length - 1][1].trim();
 			currentEventIdx = timelineOrder.indexOf(label);
@@ -61,14 +61,14 @@ export function filterConceptsByRange(conceptsText, timelineOrder, timeRange) {
 	const blocks = (conceptsText || '').split(/(?=^#\s+)/m);
 	for (const block of blocks) {
 		if (!block.trim()) continue;
-		const chunks = block.split(/(?=(?:^|\n)\s*~\s+.+$)/m);
+		const chunks = block.split(/(?=(?:^|\n)\s*~\s+[^\n]+\n)/m);
 		let hasVisibleContent = false;
 		let compiledBlock = chunks[0];
 		if (chunks[0].trim().replace(/^#.+/, '').trim()) {
 			hasVisibleContent = true;
 		}
 		for (let i = 1; i < chunks.length; i += 1) {
-			const match = chunks[i].match(/(?:^|\n)\s*~\s*(.+)$/m);
+			const match = chunks[i].match(/(?:^|\n)\s*~\s*([^\n]+)\n/m);
 			if (!match) continue;
 			const idx = timelineOrder.indexOf(match[1].trim());
 			if (idx >= timeRange[0] && idx <= timeRange[1]) {
