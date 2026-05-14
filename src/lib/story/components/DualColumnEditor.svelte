@@ -3,6 +3,10 @@
 	import { generateId } from '$lib/story/id.js';
 	import { createEventDispatcher } from 'svelte';
 
+	/** @typedef {{ id: string, outlineText?: string, storyText?: string }} ActiveBlock */
+	/** @typedef {{ name?: string, aliases?: string[] }} Concept */
+	/** @typedef {Record<string, Concept>} ConceptsDict */
+
 	let {
 		activePath = [],
 		showOutlines = true,
@@ -12,18 +16,25 @@
 	} = $props();
 
 	const dispatch = createEventDispatcher();
-	let outlineRef;
-	let storyRef;
+	/** @type {HTMLDivElement | undefined} */
+	let outlineRef = $state();
+	/** @type {HTMLDivElement | undefined} */
+	let outlineOverlayRef = $state();
+	/** @type {HTMLDivElement | undefined} */
+	let storyRef = $state();
 	let isInternalUpdate = false;
 	let prevPathKey = '';
+	/** @type {string[]} */
 	let prevIds = [];
 	let isSyncing = false;
+	/** @type {ResizeObserver | undefined} */
 	let resizeObserver;
 
 	function syncHeights() {
 		if (!outlineRef || !storyRef) return;
-		const outlineNodes = Array.from(outlineRef.children);
-		const storyNodes = Array.from(storyRef.children);
+		const outlineNodes = /** @type {HTMLElement[]} */ (Array.from(outlineRef.children));
+		const storyNodes = /** @type {HTMLElement[]} */ (Array.from(storyRef.children));
+		const overlayNodes = outlineOverlayRef ? /** @type {HTMLElement[]} */ (Array.from(outlineOverlayRef.children)) : [];
 
 		for (const node of outlineNodes) {
 			node.style.minHeight = '0px';
@@ -33,17 +44,29 @@
 			node.style.minHeight = '0px';
 			node.style.height = 'auto';
 		}
+		for (const node of overlayNodes) {
+			node.style.minHeight = '0px';
+			node.style.height = 'auto';
+		}
 
 		for (let i = 0; i < outlineNodes.length; i += 1) {
 			const outlineNode = outlineNodes[i];
 			const storyNode = storyNodes[i];
+			const overlayNode = overlayNodes[i];
 			const id = outlineNode.getAttribute('data-id');
 			if (!id || !visibleBlockIds.has(id)) continue;
 			const height = Math.max(outlineNode.offsetHeight, storyNode ? storyNode.offsetHeight : 0);
+			outlineNode.style.minHeight = `${height}px`;
 			if (storyNode) storyNode.style.minHeight = `${height}px`;
+			if (overlayNode) overlayNode.style.minHeight = `${height}px`;
 		}
 	}
 
+	/**
+	 * @param {HTMLElement | null | undefined} container
+	 * @param {ActiveBlock[]} blocks
+	 * @param {'outlineText' | 'storyText'} field
+	 */
 	function renderToDOM(container, blocks, field) {
 		if (!container) return;
 		container.innerHTML = '';
@@ -76,9 +99,10 @@
 		resizeObserver = new ResizeObserver(() => requestAnimationFrame(syncHeights));
 		if (outlineRef) resizeObserver.observe(outlineRef);
 		if (storyRef) resizeObserver.observe(storyRef);
-		return () => resizeObserver.disconnect();
+		return () => resizeObserver?.disconnect();
 	});
 
+	/** @param {HTMLElement | null | undefined} element */
 	function extractText(element) {
 		if (!element || element.innerHTML === '<br>' || element.innerHTML === '<br/>') return '';
 		const text = element.innerText;
@@ -86,6 +110,7 @@
 		return text.replace(/\n$/, '');
 	}
 
+	/** @param {boolean} isOutlineDriving */
 	function handleInput(isOutlineDriving) {
 		if (isSyncing) return;
 		isSyncing = true;
@@ -110,6 +135,7 @@
 		}
 
 		const driverNodes = Array.from(driverRef.children);
+		/** @type {string[]} */
 		const newIds = [];
 
 		for (let index = 0; index < driverNodes.length; index += 1) {
@@ -151,15 +177,21 @@
 		isSyncing = false;
 		requestAnimationFrame(syncHeights);
 
+		if (!outlineRef || !storyRef) return;
+		const outlineEl = outlineRef;
+		const storyEl = storyRef;
+		const outlineNodes = /** @type {HTMLElement[]} */ (Array.from(outlineEl.children));
+
 		isInternalUpdate = true;
-		const blockPayload = Array.from(outlineRef.children).map((node) => {
+		const blockPayload = outlineNodes.map((node) => {
 			const id = node.getAttribute('data-id');
-			const storyNode = storyRef.querySelector(`[data-id="${id}"]`);
+			const storyNode = /** @type {HTMLElement | null} */ (storyEl.querySelector(`[data-id="${id}"]`));
 			return { id, outline: extractText(node), story: extractText(storyNode) };
 		});
 		dispatch('blocksUpdate', { blocks: blockPayload });
 	}
 
+	/** @param {KeyboardEvent} event */
 	function handleKeyDown(event) {
 		if (event.key !== 'Enter') return;
 		if (event.shiftKey) {
@@ -168,15 +200,21 @@
 		}
 	}
 
+	/**
+	 * @param {'outline-shortcut' | 'story-shortcut'} type
+	 * @param {boolean} [append=false]
+	 */
 	function request(type, append = false) {
 		if (activePath.length === 0) return;
 		dispatch('aiRequest', { id: activePath[activePath.length - 1].id, type, append });
 	}
 
+	/** @param {'outline' | 'story'} field */
 	function append(field) {
 		dispatch('appendBlock', { field });
 	}
 
+	/** @param {string} value */
 	function escapeHtml(value) {
 		return value
 			.replace(/&/g, '&amp;')
@@ -184,12 +222,18 @@
 			.replace(/>/g, '&gt;');
 	}
 
+	/** @param {string} value */
 	function escapeRegExp(value) {
 		return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 	}
 
+	/**
+	 * @param {string} text
+	 * @param {ConceptsDict} conceptsDict
+	 */
 	function renderOutlineHighlightHtml(text, conceptsDict) {
 		if (!text) return '<br>';
+		/** @type {string[]} */
 		const phrases = [];
 		for (const concept of Object.values(conceptsDict || {})) {
 			if (concept.name && concept.name.trim().length > 2) {
@@ -242,7 +286,7 @@
 		<div class="pointer-events-none absolute bottom-0 top-0 z-0 hidden w-px bg-slate-200 md:block" style="left: max(250px, 33.333333%)"></div>
 
 		<div class="relative col-start-1 row-start-1 border-r border-slate-100 md:border-transparent">
-			<div class="{textClass} pointer-events-none absolute inset-0 z-10">
+			<div bind:this={outlineOverlayRef} class="{textClass} pointer-events-none absolute inset-0 z-10">
 				{#each activePath as block (block.id)}
 					<div data-id={block.id} class={`editor-block ${visibleBlockIds.has(block.id) ? '' : '!hidden'} text-slate-600`}>
 						{@html renderOutlineHighlightHtml(block.outlineText || '', concepts)}
