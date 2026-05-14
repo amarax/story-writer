@@ -12,7 +12,6 @@
 		CONCEPTS_SCHEMA,
 		GENERATING_DEFAULT
 	} from '$lib/story/constants/state.js';
-	import { parseConceptsText, getRelevantConceptsPrompt } from '$lib/story/concepts.js';
 	import { createNewBlock, findParent, getActivePath, getPathTo } from '$lib/story/blocks.js';
 	import { generateId } from '$lib/story/id.js';
 	import {
@@ -27,22 +26,20 @@
 	let mainView = $state('story');
 	let activeTab = $state('concepts');
 	let generatingState = $state(GENERATING_DEFAULT);
-	let isReviewingConcepts = $state(false);
 	let showOutlines = $state(true);
 	let isPanelOpen = $state(true);
 	let timeRange = $state([0, 0]);
 	let toast = $state(null);
-	let conceptFilter = $state('');
-	let hiddenConceptsText = $state('');
-	let visibleConceptsText = $state('');
-	let viewingConceptVersion = $state(null);
-	let conceptsTextareaRef = $state();
-	let conceptsHighlightRef = $state();
-	let conceptsTextareaHeight = $state(300);
-	let isUserTypingConcept = $state(false);
-	let detailedConcepts = $state([]);
+	let selectedConceptName = $state('');
+	let selectedConceptToken = $state(0);
 
 	let activePath = $derived(getActivePath(projectData.blocks, projectData.rootId));
+	let fullStoryText = $derived(
+		activePath
+			.map((b) => b.storyText)
+			.filter(Boolean)
+			.join('\n\n')
+	);
 	let isTimeRangeActive = $derived(
 		projectData.timelineOrder.length > 1 &&
 			(timeRange[0] !== 0 || timeRange[1] !== projectData.timelineOrder.length - 1)
@@ -55,121 +52,12 @@
 			? filterConceptsByRange(projectData.conceptsText, projectData.timelineOrder, timeRange)
 			: null
 	);
-	let conceptsHighlightHtml = $derived(
-		renderConceptsHighlightHtml(visibleConceptsText, projectData.concepts)
-	);
 
 	function showToast(message) {
 		toast = message;
 		setTimeout(() => {
 			if (toast === message) toast = null;
 		}, 4000);
-	}
-
-	function parseDetailedConcepts(text) {
-		if (!text) return [];
-		const blocks = text.split(/(?=^#\s+)/m).filter((block) => block.trim());
-		return blocks.map((block, index) => {
-			const lines = block.split('\n');
-			const headerLine = lines[0] || '';
-			const hasNewlineAfterHeader = lines.length > 1;
-
-			let rawName = headerLine.replace(/^#\s*/, '').trim();
-			const tags = [];
-			const tagRegex = /#[a-zA-Z0-9_-]+/g;
-			let match;
-			while ((match = tagRegex.exec(headerLine)) !== null) tags.push(match[0]);
-
-			const aliases = [];
-			const aliasBracketRegex = /@\[([^\]\n]+)(\]|$)/g;
-			while ((match = aliasBracketRegex.exec(headerLine)) !== null) {
-				aliases.push({ text: match[1].trim(), finalized: match[2] === ']' });
-			}
-			const aliasWordRegex = /@([a-zA-Z0-9_-]+)([\s]|$)/g;
-			while ((match = aliasWordRegex.exec(headerLine)) !== null) {
-				aliases.push({ text: match[1].trim(), finalized: match[2].length > 0 });
-			}
-
-			let cleanName = rawName;
-			tags.forEach((tag) => {
-				cleanName = cleanName.replace(tag, '');
-			});
-			cleanName = cleanName.replace(/@\[[^\]\n]+(\]|$)/g, '');
-			cleanName = cleanName.replace(/@[a-zA-Z0-9_-]+/g, '');
-			cleanName = cleanName.trim();
-
-			return {
-				index,
-				name: { text: cleanName, finalized: hasNewlineAfterHeader },
-				aliases
-			};
-		});
-	}
-
-	function escapeHtml(value) {
-		return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-	}
-
-	function escapeRegExp(value) {
-		return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-	}
-
-	function renderConceptsHighlightHtml(text, conceptsDict) {
-		if (!text) return '';
-
-		const searchPhrases = [];
-		for (const concept of Object.values(conceptsDict || {})) {
-			if (concept.name && concept.name.trim().length > 2) {
-				searchPhrases.push({ text: concept.name.trim(), id: concept.id });
-			}
-			for (const alias of concept.aliases || []) {
-				if (alias && alias.trim().length > 2) {
-					searchPhrases.push({ text: alias.trim(), id: concept.id });
-				}
-			}
-		}
-		searchPhrases.sort((a, b) => b.text.length - a.text.length);
-
-		const refPattern =
-			searchPhrases.length > 0
-				? `|(\\b(?:${searchPhrases.map((phrase) => escapeRegExp(phrase.text)).join('|')})\\b)`
-				: '';
-		const combinedRegex = new RegExp(
-			`(^#\\s+.*)|(^\\s*~\\s+.*)|(@\\[.*?\\])|(@[a-zA-Z0-9_-]+)|(#[a-zA-Z0-9_-]+)${refPattern}`,
-			'gmi'
-		);
-		const parts = text.split(combinedRegex).filter((part) => part !== undefined && part !== '');
-
-		return parts
-			.map((part) => {
-				if (/^#\s+/.test(part)) {
-					const match = part.match(/^(#\s+)(.*)$/);
-					if (!match) return `<span class="text-slate-900">${escapeHtml(part)}</span>`;
-					return `<span><span class="text-slate-400 opacity-50">${escapeHtml(match[1])}</span><span class="text-blue-600">${escapeHtml(match[2])}</span></span>`;
-				}
-				if (/^\s*~\s+/.test(part)) {
-					const match = part.match(/^(\s*~)(\s+)(.*)$/);
-					if (!match) return `<span class="text-slate-900">${escapeHtml(part)}</span>`;
-					return `<span><span class="text-emerald-500 opacity-50">${escapeHtml(match[1])}</span><span>${escapeHtml(match[2])}</span><span class="text-emerald-600">${escapeHtml(match[3])}</span></span>`;
-				}
-				if (part.startsWith('@[')) {
-					return `<span class="text-blue-600"><span class="opacity-50">@[</span>${escapeHtml(part.slice(2, -1))}<span class="opacity-50">]</span></span>`;
-				}
-				if (part.startsWith('@')) {
-					return `<span class="text-blue-600"><span class="opacity-50">@</span>${escapeHtml(part.slice(1))}</span>`;
-				}
-				if (part.startsWith('#')) {
-					return `<span class="text-slate-500"><span class="opacity-50">#</span>${escapeHtml(part.slice(1))}</span>`;
-				}
-				const matched = searchPhrases.find(
-					(phrase) => phrase.text.toLowerCase() === part.toLowerCase()
-				);
-				if (matched) {
-					return `<span class="text-blue-600 underline decoration-blue-200 underline-offset-4">${escapeHtml(part)}</span>`;
-				}
-				return `<span class="text-slate-900">${escapeHtml(part)}</span>`;
-			})
-			.join('');
 	}
 
 	onMount(() => {
@@ -193,12 +81,6 @@
 	});
 
 	$effect(() => {
-		if (!isUserTypingConcept) {
-			detailedConcepts = parseDetailedConcepts(projectData.conceptsText || '');
-		}
-	});
-
-	$effect(() => {
 		const nextOrder = extractTimelineOrder(
 			activePath,
 			projectData.conceptsText,
@@ -208,42 +90,6 @@
 			projectData = { ...projectData, timelineOrder: nextOrder };
 			timeRange = [timeRange[0], Math.max(0, nextOrder.length - 1)];
 		}
-	});
-
-	$effect(() => {
-		if (isUserTypingConcept) return;
-		const baseText = isTimeRangeActive
-			? filteredConceptsText
-			: viewingConceptVersion
-				? projectData.conceptVersions?.find((v) => v.id === viewingConceptVersion)?.text || ''
-				: projectData.conceptsText || '';
-		const lowerFilter = conceptFilter.toLowerCase();
-		if (!lowerFilter) {
-			visibleConceptsText = baseText;
-			hiddenConceptsText = '';
-			return;
-		}
-		const blocks = baseText.split(/(?=^#\s+)/m).filter((b) => b.trim());
-		const visible = [];
-		const hidden = [];
-		for (const block of blocks) {
-			if (block.toLowerCase().includes(lowerFilter)) visible.push(block.trimEnd());
-			else hidden.push(block.trimEnd());
-		}
-		visibleConceptsText = visible.join('\n\n');
-		hiddenConceptsText = hidden.join('\n\n');
-	});
-
-	$effect(() => {
-		if (!conceptsTextareaRef || activeTab !== 'concepts') return;
-		// Track both text and rendered highlight content so overlay and textarea stay aligned.
-		visibleConceptsText;
-		conceptsHighlightHtml;
-		conceptsTextareaRef.style.height = '0px';
-		const textareaHeight = conceptsTextareaRef.scrollHeight;
-		const highlightHeight = conceptsHighlightRef?.scrollHeight || 0;
-		conceptsTextareaHeight = Math.max(textareaHeight, highlightHeight, 300);
-		conceptsTextareaRef.style.height = `${conceptsTextareaHeight}px`;
 	});
 
 	function updateBlocksFromEditor(event) {
@@ -307,535 +153,13 @@
 		}, 50);
 	}
 
-	function handleConceptsChange(event) {
-		if (viewingConceptVersion || isTimeRangeActive) return;
-		isUserTypingConcept = true;
-
-		const textarea = event.currentTarget;
-		let cursorStart = textarea.selectionStart;
-		let cursorEnd = textarea.selectionEnd;
-
-		const newVisibleText = textarea.value;
-		const newGlobalText = conceptFilter
-			? `${newVisibleText}${hiddenConceptsText ? `\n\n${hiddenConceptsText}` : ''}`
-			: newVisibleText;
-
-		const oldDetailed = detailedConcepts;
-		const newDetailed = parseDetailedConcepts(newGlobalText);
-		const renames = [];
-
-		if (oldDetailed.length === newDetailed.length) {
-			for (let i = 0; i < oldDetailed.length; i += 1) {
-				const oldConcept = oldDetailed[i];
-				const nextConcept = newDetailed[i];
-				if (oldConcept.name.finalized) {
-					nextConcept.name.finalized = true;
-					if (
-						oldConcept.name.text !== nextConcept.name.text &&
-						oldConcept.name.text.length > 0 &&
-						nextConcept.name.text.length > 0
-					) {
-						renames.push({ old: oldConcept.name.text, next: nextConcept.name.text });
-					}
-				}
-				if (oldConcept.aliases.length === nextConcept.aliases.length) {
-					for (let j = 0; j < oldConcept.aliases.length; j += 1) {
-						const oldAlias = oldConcept.aliases[j];
-						const nextAlias = nextConcept.aliases[j];
-						if (oldAlias.finalized) {
-							nextAlias.finalized = true;
-							if (
-								oldAlias.text !== nextAlias.text &&
-								oldAlias.text.length > 0 &&
-								nextAlias.text.length > 0
-							) {
-								renames.push({ old: oldAlias.text, next: nextAlias.text });
-							}
-						}
-					}
-				}
-			}
-		}
-
-		let updatedVisibleText = newVisibleText;
-		let updatedGlobalText = newGlobalText;
-		let updatedHiddenText = hiddenConceptsText;
-		let newBlocks = { ...projectData.blocks };
-		let blocksChanged = false;
-
-		if (renames.length > 0) {
-			const escapeRegExp = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-			const visibleLines = newVisibleText.split('\n');
-			const activeLineIndex = newVisibleText.substring(0, cursorStart).split('\n').length - 1;
-			let cursorShift = 0;
-
-			const processLinesArray = (linesArray, isActiveArray = false) => {
-				return linesArray.map((line, lineIndex) => {
-					if (isActiveArray && lineIndex === activeLineIndex) return line;
-					let nextLine = line;
-					for (const rename of renames) {
-						const regex = new RegExp(`\\b${escapeRegExp(rename.old)}\\b`, 'g');
-						nextLine = nextLine.replace(regex, rename.next);
-					}
-					if (isActiveArray && lineIndex < activeLineIndex) {
-						cursorShift += nextLine.length - line.length;
-					}
-					return nextLine;
-				});
-			};
-
-			updatedVisibleText = processLinesArray(visibleLines, true).join('\n');
-			cursorStart += cursorShift;
-			cursorEnd += cursorShift;
-
-			if (hiddenConceptsText) {
-				updatedHiddenText = processLinesArray(hiddenConceptsText.split('\n'), false).join('\n');
-			}
-
-			updatedGlobalText = conceptFilter
-				? `${updatedVisibleText}${updatedHiddenText ? `\n\n${updatedHiddenText}` : ''}`
-				: updatedVisibleText;
-
-			for (const [blockId, block] of Object.entries(newBlocks)) {
-				let changed = false;
-				let nextOutline = block.outlineText;
-				let nextStory = block.storyText;
-				for (const rename of renames) {
-					const regex = new RegExp(`\\b${escapeRegExp(rename.old)}\\b`, 'g');
-					if (nextOutline) {
-						const replaced = nextOutline.replace(regex, rename.next);
-						if (replaced !== nextOutline) {
-							nextOutline = replaced;
-							changed = true;
-						}
-					}
-					if (nextStory) {
-						const replaced = nextStory.replace(regex, rename.next);
-						if (replaced !== nextStory) {
-							nextStory = replaced;
-							changed = true;
-						}
-					}
-				}
-				if (changed) {
-					newBlocks[blockId] = {
-						...block,
-						outlineText: nextOutline,
-						storyText: nextStory
-					};
-					blocksChanged = true;
-				}
-			}
-
-			detailedConcepts = parseDetailedConcepts(updatedGlobalText);
-			if (conceptFilter && updatedHiddenText !== hiddenConceptsText) {
-				hiddenConceptsText = updatedHiddenText;
-			}
-		} else {
-			detailedConcepts = newDetailed;
-		}
-
-		visibleConceptsText = updatedVisibleText;
-		projectData = {
-			...projectData,
-			conceptsText: updatedGlobalText,
-			concepts: parseConceptsText(updatedGlobalText),
-			...(blocksChanged ? { blocks: newBlocks } : {})
-		};
-
-		setTimeout(() => {
-			if (renames.length > 0 && conceptsTextareaRef) {
-				conceptsTextareaRef.setSelectionRange(cursorStart, cursorEnd);
-			}
-			isUserTypingConcept = false;
-		}, 0);
-	}
-
-	function handleAddConcept() {
-		if (viewingConceptVersion || isTimeRangeActive) return;
-		if (conceptFilter) conceptFilter = '';
-		const nextText = `${(projectData.conceptsText || '').trimEnd()}\n\n# New Concept\n`;
-		projectData = {
-			...projectData,
-			conceptsText: nextText,
-			concepts: parseConceptsText(nextText)
-		};
-		activeTab = 'concepts';
-		setTimeout(() => {
-			if (!conceptsTextareaRef) return;
-			conceptsTextareaRef.focus();
-			const len = conceptsTextareaRef.value.length;
-			conceptsTextareaRef.setSelectionRange(len, len);
-			conceptsTextareaRef.parentElement?.parentElement?.scrollTo({
-				top: conceptsTextareaRef.scrollHeight,
-				behavior: 'smooth'
-			});
-		}, 100);
-	}
-
-	async function handleReviewConcepts() {
-		isReviewingConcepts = true;
-		const fullStory = activePath
-			.map((b) => b.storyText)
-			.filter(Boolean)
-			.join('\n\n');
-		const prompt = `Review the current Concept Database against the provided Story Text.\n\nStory Text:\n${fullStory || '(Story is currently empty)'}\n\nCurrent Concept Database:\n${projectData.conceptsText || '(Database is currently empty)'}`;
-		const schema = {
-			type: 'OBJECT',
-			properties: {
-				reviewedConcepts: {
-					type: 'ARRAY',
-					items: {
-						type: 'OBJECT',
-						properties: {
-							name: { type: 'STRING' },
-							description: { type: 'STRING' },
-							category: { type: 'STRING' },
-							aliases: { type: 'ARRAY', items: { type: 'STRING' } }
-						},
-						required: ['name', 'description']
-					}
-				}
-			},
-			required: ['reviewedConcepts']
-		};
-
-		const response = await generateAIResponseSafe(
-			projectData.apiKey || '',
-			prompt,
-			'You are a precise narrative consistency assistant.',
-			schema
-		);
-
-		if (response?.error) {
-			showToast(response.error);
-			isReviewingConcepts = false;
-			return;
-		}
-
-		if (response && Array.isArray(response.reviewedConcepts)) {
-			const nextConceptsText = response.reviewedConcepts
-				.map((concept) => {
-					let text = `# ${concept.name}\n${concept.description}`;
-					if (concept.category) text += ` #${concept.category.replace(/\s+/g, '_')}`;
-					if (concept.aliases && concept.aliases.length > 0) {
-						text += ` ${concept.aliases.map((alias) => (alias.includes(' ') ? `@[${alias}]` : `@${alias}`)).join(' ')}`;
-					}
-					return text;
-				})
-				.join('\n\n');
-
-			const snapshot = {
-				id: generateId(),
-				timestamp: Date.now(),
-				text: nextConceptsText,
-				changes: { added: [], edited: [], deleted: [] }
-			};
-
-			projectData = {
-				...projectData,
-				conceptsText: nextConceptsText,
-				concepts: parseConceptsText(nextConceptsText),
-				conceptVersions: [snapshot, ...(projectData.conceptVersions || [])]
-			};
-			viewingConceptVersion = null;
-			conceptFilter = '';
-		}
-		isReviewingConcepts = false;
-	}
-
-	async function handleAIGeneration(event) {
-		const blockId = event.detail.id;
-		let reqMode = event.detail.type || 'story-shortcut';
-		const count = event.detail.count || 3;
-		if (generatingState.ids.length > 0) return;
-
-		const sysPrompt = [
-			'You are a professional fiction writing assistant.',
-			projectData.guides.overall ? `Overall Guide:\n${projectData.guides.overall}` : '',
-			projectData.guides.chapter ? `Chapter Guide:\n${projectData.guides.chapter}` : ''
-		]
-			.filter(Boolean)
-			.join('\n\n');
-
-		let blocks = { ...projectData.blocks };
-		const sourceBlock = blocks[blockId];
-		if (!sourceBlock) return;
-		const currentParentId = findParent(blockId, blocks)?.id || null;
-		let targetBlockIds = [];
-		let generationType = 'both';
-		let promptContextPath = [];
-		let promptTargetOutline = '';
-		let textToRewrite = '';
-
-		if (reqMode === 'rewrite-outline' || reqMode === 'rewrite-story') {
-			targetBlockIds = [blockId];
-			generationType = reqMode;
-			promptContextPath = getPathTo(blockId, blocks).slice(0, -1);
-			textToRewrite =
-				reqMode === 'rewrite-outline' ? sourceBlock.outlineText : sourceBlock.storyText;
-		} else if (reqMode === 'regenerate-outline' || reqMode === 'regenerate-story') {
-			if (!currentParentId) {
-				showToast('Cannot branch the root block.');
-				return;
-			}
-			const newBlock = createNewBlock(
-				reqMode === 'regenerate-story' ? sourceBlock.outlineText : '',
-				''
-			);
-			blocks[newBlock.id] = newBlock;
-			blocks[currentParentId] = {
-				...blocks[currentParentId],
-				childrenIds: [...blocks[currentParentId].childrenIds, newBlock.id],
-				activeChildId: newBlock.id
-			};
-			targetBlockIds = [newBlock.id];
-			generationType = reqMode === 'regenerate-outline' ? 'outline' : 'story';
-			promptTargetOutline = reqMode === 'regenerate-story' ? sourceBlock.outlineText : '';
-			promptContextPath = getPathTo(currentParentId, blocks);
-		} else if (reqMode === 'multiple-outlines') {
-			generationType = 'multiple-outlines';
-			let firstTargetId = sourceBlock.id;
-			if (sourceBlock.outlineText || sourceBlock.storyText) {
-				const newBlock = createNewBlock('', '');
-				newBlock.childrenIds = [...sourceBlock.childrenIds];
-				newBlock.activeChildId = sourceBlock.activeChildId;
-				blocks[newBlock.id] = newBlock;
-				if (currentParentId) {
-					blocks[currentParentId] = {
-						...blocks[currentParentId],
-						childrenIds: [...blocks[currentParentId].childrenIds, newBlock.id],
-						activeChildId: newBlock.id
-					};
-					firstTargetId = newBlock.id;
-				}
-			}
-			targetBlockIds = [firstTargetId];
-			let chainParent = firstTargetId;
-			for (let i = 1; i < count; i += 1) {
-				const nextBlock = createNewBlock('', '');
-				nextBlock.childrenIds = [...blocks[chainParent].childrenIds];
-				nextBlock.activeChildId = blocks[chainParent].activeChildId;
-				blocks[nextBlock.id] = nextBlock;
-				blocks[chainParent] = {
-					...blocks[chainParent],
-					childrenIds: [nextBlock.id],
-					activeChildId: nextBlock.id
-				};
-				chainParent = nextBlock.id;
-				targetBlockIds.push(nextBlock.id);
-			}
-			promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
-		} else {
-			const hasOutline = !!sourceBlock.outlineText?.trim();
-			const hasStory = !!sourceBlock.storyText?.trim();
-			if (reqMode === 'outline-shortcut') {
-				if (!hasOutline) {
-					targetBlockIds = [sourceBlock.id];
-					generationType = 'outline';
-					promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
-				} else {
-					const newBlock = createNewBlock('', '');
-					newBlock.childrenIds = [...sourceBlock.childrenIds];
-					newBlock.activeChildId = sourceBlock.activeChildId;
-					blocks[newBlock.id] = newBlock;
-					if (currentParentId) {
-						blocks[currentParentId] = {
-							...blocks[currentParentId],
-							childrenIds: [...blocks[currentParentId].childrenIds, newBlock.id],
-							activeChildId: newBlock.id
-						};
-						targetBlockIds = [newBlock.id];
-					} else {
-						targetBlockIds = [sourceBlock.id];
-					}
-					generationType = 'outline';
-					promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
-				}
-			} else {
-				if (!hasStory) {
-					targetBlockIds = [sourceBlock.id];
-					generationType = hasOutline ? 'story' : 'both';
-					promptTargetOutline = hasOutline ? sourceBlock.outlineText : '';
-					promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
-				} else {
-					const newBlock = createNewBlock(sourceBlock.outlineText || '', '');
-					newBlock.childrenIds = [...sourceBlock.childrenIds];
-					newBlock.activeChildId = sourceBlock.activeChildId;
-					blocks[newBlock.id] = newBlock;
-					if (currentParentId) {
-						blocks[currentParentId] = {
-							...blocks[currentParentId],
-							childrenIds: [...blocks[currentParentId].childrenIds, newBlock.id],
-							activeChildId: newBlock.id
-						};
-						targetBlockIds = [newBlock.id];
-					} else {
-						targetBlockIds = [sourceBlock.id];
-					}
-					generationType = hasOutline ? 'story' : 'both';
-					promptTargetOutline = hasOutline ? sourceBlock.outlineText : '';
-					promptContextPath = currentParentId ? getPathTo(currentParentId, blocks) : [];
-				}
-			}
-		}
-
-		generatingState = { ids: targetBlockIds, type: generationType };
-		projectData = { ...projectData, blocks };
-
-		const contextText = promptContextPath
-			.slice(-10)
-			.map(
-				(block) => `Outline: ${block.outlineText || 'None'}\nStory: ${block.storyText || 'None'}`
-			)
-			.join('\n\n---\n\n');
-
-		let prompt = '';
-		let schema = {};
-		if (generationType === 'rewrite-outline') {
-			prompt = `Rewrite outline beat.\nContext:\n${contextText}\n\nBeat:\n${textToRewrite}`;
-			schema = {
-				type: 'OBJECT',
-				properties: { outlineBeat: { type: 'STRING' }, newConcepts: CONCEPTS_SCHEMA },
-				required: ['outlineBeat', 'newConcepts']
-			};
-		} else if (generationType === 'rewrite-story') {
-			prompt = `Rewrite story paragraph.\nContext:\n${contextText}\n\nParagraph:\n${textToRewrite}`;
-			schema = {
-				type: 'OBJECT',
-				properties: { text: { type: 'STRING' }, newConcepts: CONCEPTS_SCHEMA },
-				required: ['text', 'newConcepts']
-			};
-		} else if (generationType === 'story') {
-			prompt = `Write story text for target outline beat.\nContext:\n${contextText}\n\nTarget Beat:\n${promptTargetOutline}`;
-			schema = {
-				type: 'OBJECT',
-				properties: { text: { type: 'STRING' }, newConcepts: CONCEPTS_SCHEMA },
-				required: ['text', 'newConcepts']
-			};
-		} else if (generationType === 'both') {
-			prompt = `Write next block outline and story.\nContext:\n${contextText}`;
-			schema = {
-				type: 'OBJECT',
-				properties: {
-					outlineBeat: { type: 'STRING' },
-					text: { type: 'STRING' },
-					newConcepts: CONCEPTS_SCHEMA
-				},
-				required: ['outlineBeat', 'text', 'newConcepts']
-			};
-		} else if (generationType === 'outline') {
-			prompt = `Write next outline beat.\nContext:\n${contextText}`;
-			schema = {
-				type: 'OBJECT',
-				properties: { outlineBeat: { type: 'STRING' }, newConcepts: CONCEPTS_SCHEMA },
-				required: ['outlineBeat', 'newConcepts']
-			};
-		} else if (generationType === 'multiple-outlines') {
-			prompt = `Generate next ${targetBlockIds.length} outline beats.\nContext:\n${contextText}`;
-			schema = {
-				type: 'OBJECT',
-				properties: {
-					outlineBeats: { type: 'ARRAY', items: { type: 'STRING' } },
-					newConcepts: CONCEPTS_SCHEMA
-				},
-				required: ['outlineBeats', 'newConcepts']
-			};
-		}
-
-		prompt += getRelevantConceptsPrompt(contextText, projectData.concepts);
-		const response = await generateAIResponseSafe(
-			projectData.apiKey || '',
-			prompt,
-			sysPrompt,
-			schema
-		);
-		if (response?.error) {
-			showToast(response.error);
-			generatingState = { ids: [], type: null };
-			return;
-		}
-
-		projectData = ((prev) => {
-			const nextBlocks = { ...prev.blocks };
-			if (generationType === 'rewrite-outline') {
-				nextBlocks[targetBlockIds[0]] = {
-					...nextBlocks[targetBlockIds[0]],
-					outlineText: response.outlineBeat || ''
-				};
-			} else if (generationType === 'rewrite-story' || generationType === 'story') {
-				nextBlocks[targetBlockIds[0]] = {
-					...nextBlocks[targetBlockIds[0]],
-					storyText: response.text || ''
-				};
-			} else if (generationType === 'both') {
-				nextBlocks[targetBlockIds[0]] = {
-					...nextBlocks[targetBlockIds[0]],
-					outlineText: response.outlineBeat || '',
-					storyText: response.text || ''
-				};
-			} else if (generationType === 'outline') {
-				nextBlocks[targetBlockIds[0]] = {
-					...nextBlocks[targetBlockIds[0]],
-					outlineText: response.outlineBeat || ''
-				};
-			} else if (generationType === 'multiple-outlines') {
-				targetBlockIds.forEach((id, index) => {
-					nextBlocks[id] = {
-						...nextBlocks[id],
-						outlineText: response.outlineBeats?.[index] || ''
-					};
-				});
-			}
-
-			let conceptsText = prev.conceptsText || '';
-			let concepts = { ...prev.concepts };
-			let conceptVersions = [...(prev.conceptVersions || [])];
-			const addedNames = [];
-			if (Array.isArray(response.newConcepts)) {
-				for (const concept of response.newConcepts) {
-					if (!concept?.name) continue;
-					const conceptId = concept.name.toLowerCase().trim();
-					const exists = Object.values(concepts).some(
-						(existing) =>
-							existing.name.toLowerCase() === conceptId ||
-							existing.aliases?.some((alias) => alias.toLowerCase() === conceptId)
-					);
-					if (exists) continue;
-					addedNames.push(concept.name);
-					let append = `\n\n# ${concept.name}\n${concept.description || ''}`;
-					if (concept.category) append += ` #${concept.category.replace(/\s+/g, '_')}`;
-					conceptsText += append;
-				}
-			}
-			if (addedNames.length > 0) {
-				conceptsText = conceptsText.trimStart();
-				concepts = parseConceptsText(conceptsText);
-				const snapshot = {
-					id: generateId(),
-					timestamp: Date.now(),
-					text: conceptsText,
-					changes: { added: addedNames, edited: [], deleted: [] }
-				};
-				conceptVersions = [snapshot, ...conceptVersions];
-			}
-
-			return {
-				...prev,
-				blocks: nextBlocks,
-				...(addedNames.length > 0 ? { conceptsText, concepts, conceptVersions } : {})
-			};
-		})(projectData);
-
-		generatingState = { ids: [], type: null };
-	}
-
 	function handleConceptClick(event) {
 		const conceptId = event?.detail?.id;
 		if (!conceptId) return;
 		const concept = projectData.concepts[conceptId];
 		if (!concept) return;
-		conceptFilter = concept.name;
+		selectedConceptName = concept.name;
+		selectedConceptToken += 1;
 		activeTab = 'concepts';
 		if (!isPanelOpen) isPanelOpen = true;
 	}
@@ -995,21 +319,12 @@
 			   {#if activeTab === 'concepts'}
 				   <ConceptsPanel
 					   projectData={projectData}
-					   viewingConceptVersion={viewingConceptVersion}
-					   conceptFilter={conceptFilter}
-					   isReviewingConcepts={isReviewingConcepts}
 					   isTimeRangeActive={isTimeRangeActive}
-					   conceptsTextareaHeight={conceptsTextareaHeight}
-					   conceptsTextareaRef={conceptsTextareaRef}
-					   visibleConceptsText={visibleConceptsText}
-					   conceptsHighlightHtml={conceptsHighlightHtml}
-					   handleReviewConcepts={handleReviewConcepts}
-					   handleConceptsChange={handleConceptsChange}
-					   handleAddConcept={handleAddConcept}
-					   setConceptFilter={(val) => (conceptFilter = val)}
-					   on:updateViewingConceptVersion={(event) => (viewingConceptVersion = event.detail)}
-					   on:updateTextareaRef={(event) => (conceptsTextareaRef = event.detail)}
-					   on:updateHighlightRef={(event) => (conceptsHighlightRef = event.detail)}
+					   fullStoryText={fullStoryText}
+					   selectedConceptName={selectedConceptName}
+					   selectedConceptToken={selectedConceptToken}
+					   on:projectDataUpdate={(event) => (projectData = event.detail)}
+					   on:toast={(event) => showToast(event.detail)}
 				   />
 			{:else}
 				<div class="flex-1 space-y-6 overflow-y-auto bg-[#fafafa] p-4">
