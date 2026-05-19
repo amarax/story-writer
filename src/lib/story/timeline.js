@@ -5,7 +5,7 @@
  * @returns {string[]}
  */
 export function extractTimelineOrder(activePath, conceptsText, timelineOrder) {
-	const discovered = new Set(timelineOrder || []);
+	const discovered = new Set();
 	const markerRegex = /(?:^|\n)\s*~\s*([^\n]+)\n/gm;
 
 	for (const block of activePath) {
@@ -20,7 +20,13 @@ export function extractTimelineOrder(activePath, conceptsText, timelineOrder) {
 		discovered.add(conceptsMatch[1].trim());
 	}
 
-	return Array.from(discovered);
+	const previous = timelineOrder || [];
+	const preserved = previous.filter((label) => discovered.has(label));
+	for (const label of discovered) {
+		if (!preserved.includes(label)) preserved.push(label);
+	}
+
+	return preserved;
 }
 
 /**

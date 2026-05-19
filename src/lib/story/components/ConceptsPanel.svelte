@@ -76,10 +76,13 @@
 		visibleConceptsText;
 		conceptsHighlightHtml;
 		localTextareaRef.style.height = '0px';
+		if (localHighlightRef) localHighlightRef.style.height = 'auto';
 		const textareaHeight = localTextareaRef.scrollHeight;
 		const highlightHeight = localHighlightRef?.scrollHeight || 0;
 		conceptsTextareaHeight = Math.max(textareaHeight, highlightHeight, 300);
-		localTextareaRef.style.height = `${conceptsTextareaHeight}px`;
+		const nextHeight = `${conceptsTextareaHeight}px`;
+		localTextareaRef.style.height = nextHeight;
+		if (localHighlightRef) localHighlightRef.style.height = nextHeight;
 	});
 
 	function emitProjectData(nextProjectData) {
@@ -159,7 +162,7 @@
 				? `|(\\b(?:${searchPhrases.map((phrase) => escapeRegExp(phrase.text)).join('|')})\\b)`
 				: '';
 		const combinedRegex = new RegExp(
-			`(^#\\s+.*)|(^\\s*~\\s+.*)|(@\\[.*?\\])|(@[a-zA-Z0-9_-]+)|(#[a-zA-Z0-9_-]+)${refPattern}`,
+			`(^#\\s+.*)|(^\\s*~\\s+[^\\n]*\\n)|(@\\[.*?\\])|(@[a-zA-Z0-9_-]+)|(#[a-zA-Z0-9_-]+)${refPattern}`,
 			'gmi'
 		);
 		const parts = text.split(combinedRegex).filter((part) => part !== undefined && part !== '');
@@ -172,9 +175,9 @@
 					return `<span><span class="text-slate-400 opacity-50">${escapeHtml(match[1])}</span><span class="text-blue-600">${escapeHtml(match[2])}</span></span>`;
 				}
 				if (/^\s*~\s+/.test(part)) {
-					const match = part.match(/^(\s*~)(\s+)(.*)$/);
+					const match = part.match(/^(\s*~)(\s+)([^\n]*)(\n)$/);
 					if (!match) return `<span class="text-slate-900">${escapeHtml(part)}</span>`;
-					return `<span><span class="text-emerald-500 opacity-50">${escapeHtml(match[1])}</span><span>${escapeHtml(match[2])}</span><span class="text-emerald-600">${escapeHtml(match[3])}</span></span>`;
+					return `<span><span class="text-emerald-500 opacity-50">${escapeHtml(match[1])}</span><span>${escapeHtml(match[2])}</span><span class="text-emerald-600">${escapeHtml(match[3])}</span>${escapeHtml(match[4])}</span>`;
 				}
 				if (part.startsWith('@[')) {
 					return `<span class="text-blue-600"><span class="opacity-50">@[</span>${escapeHtml(part.slice(2, -1))}<span class="opacity-50">]</span></span>`;
@@ -514,19 +517,6 @@
 				   spellcheck={false}
 				   placeholder="# Concept Name&#10;Description..."
 			   ></textarea>
-
-			{#if !viewingConceptVersion && !isTimeRangeActive}
-				<div
-					class="absolute right-4 bottom-4 z-20 opacity-0 transition-opacity group-hover/editor:opacity-100"
-				>
-					   <button
-						   type="button"
-						   onclick={handleAddConcept}
-						   class="rounded-full bg-blue-600 p-3 text-white shadow-lg hover:bg-blue-700"
-						   >+</button
-					   >
-				</div>
-			{/if}
 		</div>
 	</div>
 </div>

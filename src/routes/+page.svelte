@@ -86,7 +86,10 @@
 			projectData.conceptsText,
 			projectData.timelineOrder
 		);
-		if (nextOrder.length !== projectData.timelineOrder.length) {
+		const hasOrderChanged =
+			nextOrder.length !== projectData.timelineOrder.length ||
+			nextOrder.some((label, index) => label !== projectData.timelineOrder[index]);
+		if (hasOrderChanged) {
 			projectData = { ...projectData, timelineOrder: nextOrder };
 			timeRange = [timeRange[0], Math.max(0, nextOrder.length - 1)];
 		}
